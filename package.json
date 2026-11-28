@@ -23,6 +23,15 @@
     "dlss"
   ],
   "license": "GPL-3.0-or-later",
+  "author": "ItsUhMeDario",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ItsUhMeDario/HelixSR-Decky.git"
+  },
+  "homepage": "https://github.com/ItsUhMeDario/HelixSR-Decky#readme",
+  "bugs": {
+    "url": "https://github.com/ItsUhMeDario/HelixSR-Decky/issues"
+  },
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
     "@decky/ui": "^4.11.0",

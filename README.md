@@ -1,5 +1,6 @@
 # HelixSR-Decky
 
+[![CI](https://github.com/ItsUhMeDario/HelixSR-Decky/actions/workflows/ci.yml/badge.svg)](https://github.com/ItsUhMeDario/HelixSR-Decky/actions/workflows/ci.yml)
 [![License: GPL v3+](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
 [![Platform: SteamOS / Decky Loader](https://img.shields.io/badge/Platform-SteamOS%20%7C%20Decky%20Loader-1a9fff.svg)](#installation)
 
@@ -36,7 +37,11 @@ flowchart LR
 ### Option 1: Decky Developer Mode (URL or Zip)
 
 1. Enable **Developer Mode** in Decky Loader Settings (`gear` icon -> **General** -> **Developer Mode**).
-2. Either use **Developer** -> **Install Plugin from URL** with a GitHub Release asset URL (`HelixSR-Decky-vX.Y.Z.zip`), or copy `HelixSR-Decky.zip` to your Steam Deck and choose **Install Plugin from ZIP**.
+2. Either use **Developer** -> **Install Plugin from URL** with the latest release URL:
+   ```text
+   https://github.com/ItsUhMeDario/HelixSR-Decky/releases/latest/download/HelixSR-Decky.zip
+   ```
+   or copy `HelixSR-Decky.zip` to your Steam Deck and choose **Install Plugin from ZIP**.
 
 ### Option 2: Manual Installation
 
