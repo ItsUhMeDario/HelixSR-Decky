@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or new capability for HelixSR-Decky
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Goal
+      description: What workflow or Game Mode friction would this improve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, UI controls, or upstream HelixSR/Scaler integration you have in mind.
+    validations:
+      required: true

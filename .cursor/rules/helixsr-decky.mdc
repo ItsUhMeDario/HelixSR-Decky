@@ -1,0 +1,16 @@
+---
+description: Core architecture, Decky Loader rules, TLS/ABI safety, and verification commands for HelixSR-Decky
+globs: ["main.py", "py_modules/**", "src/**", "asi/**", "tests/**", "scripts/**"]
+alwaysApply: true
+---
+
+# HelixSR-Decky Project Rules
+
+Follow the canonical rules in `AGENTS.md`:
+
+- **TLS & Releases:** Use `ssl_utils.create_verified_ssl_context()` and inject `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` into setup subprocesses. Never use `CERT_NONE`. Always verify `SHA256SUMS.txt`.
+- **Decky Storage:** Persist settings in `DECKY_PLUGIN_SETTINGS_DIR` and caches/releases in `DECKY_PLUGIN_RUNTIME_DIR`.
+- **Game Scanning:** Keep `list_steam_apps_fast()` free of `os.walk`; keep deep scans in `inspect_game_cached()`. Target Steam games and Steam `shortcuts.vdf` only.
+- **Frontend State:** Keep `alwaysRender: true` in `src/index.tsx`, guard live polling with `useQuickAccessVisible()`, maintain selection in `src/utils/gameSelection.ts` with `selectionEpoch`, and never use JS bitwise ops on `app_id`.
+- **INI & ASI:** Preserve INI formatting with `IniDocument`. Verify `OptiScaler.dll` PE headers and `RenderMenu` callsite in `asi/src/scaler_bindings.hpp` before hooking.
+- **Verification:** Run `npm run typecheck && npm run build && make test && make zip` before completing work.

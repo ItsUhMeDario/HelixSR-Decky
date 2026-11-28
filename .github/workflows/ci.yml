@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main, testing]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build, Test, and Package
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Zig 0.13.0 (SHA256 verified)
+        run: |
+          set -euo pipefail
+          ZIG_URL="https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz"
+          ZIG_SHA256="d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea"
+          curl -fsSL "$ZIG_URL" -o "${RUNNER_TEMP}/zig.tar.xz"
+          echo "${ZIG_SHA256}  ${RUNNER_TEMP}/zig.tar.xz" | sha256sum -c -
+          tar -xf "${RUNNER_TEMP}/zig.tar.xz" -C "${RUNNER_TEMP}"
+          mv "${RUNNER_TEMP}/zig-linux-x86_64-0.13.0" "${RUNNER_TEMP}/zig"
+          echo "${RUNNER_TEMP}/zig" >> "$GITHUB_PATH"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Build Windows x64 ASI bridge
+        run: bash asi/build.sh --require-zig
+
+      - name: Typecheck and bundle frontend
+        run: npm run typecheck && npm run build
+
+      - name: Run unit and integration tests
+        run: make test
+
+      - name: Package and verify Decky plugin zip
+        run: make zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HelixSR-Decky-${{ github.sha }}
+          path: HelixSR-Decky.zip
+          if-no-files-found: error

@@ -1,0 +1,21 @@
+[project]
+name = "helixsr-decky"
+version = "0.1.0"
+description = "Decky Loader plugin to install, update, apply, and live-configure HelixSR and HelixSR-Scaler in Game Mode"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.pyright]
+include = ["main.py", "py_modules", "tests", "scripts"]
+extraPaths = ["py_modules", "."]
+pythonVersion = "3.11"
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "py_modules:."
+ignore_missing_imports = true

@@ -1,0 +1,11 @@
+{
+  "name": "HelixSR",
+  "author": "HelixSR-Decky",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["helixsr", "optiscaler", "upscaling", "fsr", "dlss", "framegen"],
+    "description": "Install, update, apply, and live-configure HelixSR and HelixSR-Scaler entirely from SteamOS Game Mode.",
+    "image": "https://opengraph.githubassets.com/1/lonewolf0622/HelixSR"
+  }
+}

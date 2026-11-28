@@ -1,0 +1,70 @@
+name: Bug Report
+description: Report a bug in HelixSR-Decky
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please include your environment details and Decky logs so we can reproduce it quickly.
+  - type: input
+    id: steamos_version
+    attributes:
+      label: SteamOS Version
+      placeholder: "e.g. SteamOS 3.6.20 (Stable)"
+    validations:
+      required: true
+  - type: input
+    id: decky_version
+    attributes:
+      label: Decky Loader Version
+      placeholder: "e.g. v3.0.x"
+    validations:
+      required: true
+  - type: input
+    id: helixsr_version
+    attributes:
+      label: HelixSR Core & Plugin Version
+      placeholder: "e.g. Plugin 0.1.0, HelixSR v3.4.1 / Scaler v2.3.1"
+    validations:
+      required: true
+  - type: input
+    id: proton_version
+    attributes:
+      label: Proton Runtime
+      placeholder: "e.g. Proton Experimental, GE-Proton9-20"
+    validations:
+      required: false
+  - type: input
+    id: game_info
+    attributes:
+      label: Game Name & Steam AppID / Shortcut
+      placeholder: "e.g. Cyberpunk 2077 (1091500) or Non-Steam shortcut"
+    validations:
+      required: false
+  - type: dropdown
+    id: patch_method
+    attributes:
+      label: HelixSR Method
+      options:
+        - "Method s (HelixSR-Scaler + ASI bridge)"
+        - "Method f (FSR 3.1 Drop-in)"
+        - "Core Download / Build"
+        - "Other / N/A"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened & steps to reproduce
+      placeholder: Describe what you expected and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs
+      description: Paste relevant lines from `~/homebrew/logs/HelixSR/` (and `HelixSRDeckyBridge.log` if applicable).
+      render: text
+    validations:
+      required: false
