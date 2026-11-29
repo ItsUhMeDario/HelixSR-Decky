@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import tempfile
 import zlib
 from pathlib import Path
 from typing import Any
 
-from .constants import ANTICHEAT_SIGNATURES, FSR31_DLL_NAMES
+from .constants import (
+    ANTICHEAT_SIGNATURES,
+    ANTICHEAT_SIGNATURES_MAP,
+    FSR31_DLL_NAMES,
+    GAME_COMPAT_PROFILES,
+    RE_ENGINE_APP_IDS,
+)
 
 _SKIP_SCAN_DIRS: frozenset[str] = frozenset(
     {
@@ -43,6 +50,18 @@ _PENALIZED_EXE_TOKENS: tuple[str, ...] = (
     "redist",
     "launcher",
     "updater",
+    "beservice",
+    "beclient",
+    "easyanticheat",
+    "eaanticheat",
+    "cefprocess",
+    "webhelper",
+    "dxsetup",
+    "vcredist",
+    "vc_redist",
+    "ue4prereq",
+    "dotnet",
+    "prereq",
 )
 
 _STEAM_TOOL_NAME_TOKENS: tuple[str, ...] = (
@@ -62,6 +81,226 @@ _STEAM_TOOL_APPIDS: frozenset[int] = frozenset(
         1628350,  # Steam Linux Runtime 3.0 (sniper)
     }
 )
+
+
+def inspect_binary_header(path: Path) -> dict[str, Any]:
+    """Inspect a binary for ELF or PE32/PE64 architecture and d3d12 imports."""
+    try:
+        path = Path(path)
+        if not path.is_file():
+            return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+        with open(path, "rb") as f:
+            header = f.read(16384)
+            if not header:
+                return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+
+            if header.startswith(b"\x7fELF"):
+                return {"kind": "elf", "is_x64_pe": False, "imports_d3d12": False}
+
+            if not header.startswith(b"MZ") or len(header) < 64:
+                return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+
+            try:
+                (pe_offset,) = struct.unpack_from("<I", header, 60)
+            except struct.error:
+                return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+
+            if pe_offset + 24 > len(header) or header[pe_offset:pe_offset + 4] != b"PE\x00\x00":
+                return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+
+            try:
+                (machine,) = struct.unpack_from("<H", header, pe_offset + 4)
+                (num_sections,) = struct.unpack_from("<H", header, pe_offset + 6)
+                (optional_header_size,) = struct.unpack_from("<H", header, pe_offset + 20)
+            except struct.error:
+                return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+
+            if machine == 0x014c:
+                return {"kind": "pe32", "is_x64_pe": False, "imports_d3d12": False}
+
+            if machine != 0x8664:
+                return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+
+            # PE64 (0x8664)
+            opt_header_offset = pe_offset + 24
+            if opt_header_offset + optional_header_size > len(header):
+                return {"kind": "pe64", "is_x64_pe": True, "imports_d3d12": False}
+
+            try:
+                (magic,) = struct.unpack_from("<H", header, opt_header_offset)
+            except struct.error:
+                magic = 0x020B
+
+            if magic == 0x010B:
+                return {"kind": "pe32", "is_x64_pe": False, "imports_d3d12": False}
+
+            # For PE32+, DataDirectory starts at opt_header_offset + 112.
+            # Import Table is DataDirectory[1] at opt_header_offset + 120.
+            import_dir_offset_in_opt = 120
+            if optional_header_size < import_dir_offset_in_opt + 8:
+                return {"kind": "pe64", "is_x64_pe": True, "imports_d3d12": False}
+
+            import_table_rva_offset = opt_header_offset + import_dir_offset_in_opt
+            try:
+                (import_rva, import_size) = struct.unpack_from("<II", header, import_table_rva_offset)
+            except struct.error:
+                return {"kind": "pe64", "is_x64_pe": True, "imports_d3d12": False}
+
+            if not import_rva or not import_size:
+                return {"kind": "pe64", "is_x64_pe": True, "imports_d3d12": False}
+
+            # Parse section headers to map RVA to file offset
+            section_headers_offset = opt_header_offset + optional_header_size
+            sections: list[tuple[int, int, int]] = []
+            curr_sec_off = section_headers_offset
+            for _ in range(num_sections):
+                if curr_sec_off + 40 > len(header):
+                    break
+                try:
+                    (virtual_size, virtual_address, raw_data_size, raw_data_offset) = struct.unpack_from(
+                        "<IIII", header, curr_sec_off + 8
+                    )
+                    span = max(virtual_size, raw_data_size)
+                    if span > 0:
+                        sections.append((virtual_address, virtual_address + span, raw_data_offset))
+                except struct.error:
+                    break
+                curr_sec_off += 40
+
+            def rva_to_offset(rva: int) -> int | None:
+                for v_start, v_end, r_offset in sections:
+                    if v_start <= rva < v_end:
+                        return r_offset + (rva - v_start)
+                return None
+
+            def read_at(offset: int, size: int) -> bytes:
+                if offset < 0:
+                    return b""
+                if offset + size <= len(header):
+                    return header[offset:offset + size]
+                f.seek(offset)
+                return f.read(size)
+
+            import_file_offset = rva_to_offset(import_rva)
+            if import_file_offset is None:
+                return {"kind": "pe64", "is_x64_pe": True, "imports_d3d12": False}
+
+            # Walk IMAGE_IMPORT_DESCRIPTOR array (each 20 bytes, ends with zero descriptor)
+            curr_desc = import_file_offset
+            imports_d3d12 = False
+            for _ in range(128):
+                desc_bytes = read_at(curr_desc, 20)
+                if len(desc_bytes) < 20:
+                    break
+                (
+                    _orig_first_thunk,
+                    _time_date_stamp,
+                    _forwarder_chain,
+                    name_rva,
+                    first_thunk,
+                ) = struct.unpack_from("<IIIII", desc_bytes, 0)
+                if name_rva == 0 and first_thunk == 0:
+                    break
+
+                name_file_offset = rva_to_offset(name_rva)
+                if name_file_offset is not None:
+                    name_chunk = read_at(name_file_offset, 128)
+                    if name_chunk:
+                        end_null = name_chunk.find(b"\x00")
+                        if end_null != -1:
+                            name_chunk = name_chunk[:end_null]
+                        dll_name = name_chunk.decode("latin-1", errors="ignore").lower()
+                        if dll_name == "d3d12.dll":
+                            imports_d3d12 = True
+                            break
+                curr_desc += 20
+
+            return {"kind": "pe64", "is_x64_pe": True, "imports_d3d12": imports_d3d12}
+    except (OSError, ValueError):
+        return {"kind": "stub", "is_x64_pe": True, "imports_d3d12": False}
+
+
+def is_game_running_or_updating(app_id: int, install_dir: Path | None = None, steam_root: Path | None = None) -> tuple[bool, str | None]:
+    """Check if Steam is updating the game or if game processes are currently running."""
+    try:
+        app_id_int = int(app_id)
+    except (TypeError, ValueError):
+        app_id_int = 0
+
+    if app_id_int > 0:
+        root = steam_root or get_steam_root()
+        if root:
+            library_folders = get_library_folders(root)
+            for lib in library_folders:
+                acf_path = lib / "steamapps" / f"appmanifest_{app_id_int}.acf"
+                if acf_path.is_file():
+                    try:
+                        text = acf_path.read_text(encoding="utf-8", errors="replace")
+                        parsed = parse_vdf(text)
+                        state_state = parsed.get("AppState") if isinstance(parsed, dict) else None
+                        if isinstance(state_state, dict):
+                            state_flags = str(_get_ci(state_state, "StateFlags", "4"))
+                            if state_flags != "4":
+                                return True, "Steam is currently updating or downloading this game."
+                    except (OSError, ValueError):
+                        pass
+
+    expected_env_entries: tuple[bytes, bytes] | None = None
+    if app_id_int > 0:
+        expected_env_entries = (
+            f"SteamAppId={app_id_int}".encode("utf-8"),
+            f"SteamGameId={app_id_int}".encode("utf-8"),
+        )
+
+    # Check /proc for running processes
+    try:
+        proc_dir = Path("/proc")
+        if proc_dir.is_dir():
+            self_pid = str(os.getpid())
+            install_dir_resolved = Path(install_dir).resolve() if install_dir else None
+            for entry in proc_dir.iterdir():
+                if not entry.name.isdigit() or entry.name == self_pid:
+                    continue
+                try:
+                    if expected_env_entries is not None:
+                        environ_path = entry / "environ"
+                        if environ_path.is_file():
+                            env_entries = set(environ_path.read_bytes().split(b"\x00"))
+                            if (
+                                expected_env_entries[0] in env_entries
+                                or expected_env_entries[1] in env_entries
+                            ):
+                                cmdline_path = entry / "cmdline"
+                                cmdline_str = ""
+                                if cmdline_path.is_file():
+                                    cmdline_str = cmdline_path.read_bytes().decode("utf-8", errors="replace").lower()
+                                if "dxc.exe" not in cmdline_str and "helixsr-setup" not in cmdline_str:
+                                    return True, "Close the game before applying or removing HelixSR."
+
+                    cmdline_path = entry / "cmdline"
+                    if cmdline_path.is_file() and install_dir_resolved:
+                        cmdline_bytes = cmdline_path.read_bytes()
+                        args = cmdline_bytes.split(b"\x00")
+                        for arg in args:
+                            if not arg:
+                                continue
+                            arg_str = arg.decode("utf-8", errors="replace")
+                            if not arg_str.startswith("/"):
+                                continue
+                            try:
+                                arg_path = Path(arg_str).resolve()
+                                if install_dir_resolved in arg_path.parents or arg_path == install_dir_resolved:
+                                    cmdline_lower = cmdline_bytes.decode("utf-8", errors="replace").lower()
+                                    if "dxc.exe" not in cmdline_lower and "helixsr-setup" not in cmdline_lower:
+                                        return True, "Close the game before applying or removing HelixSR."
+                            except (OSError, ValueError):
+                                pass
+                except (OSError, PermissionError):
+                    continue
+    except (OSError, PermissionError):
+        pass
+
+    return False, None
 
 
 def _strip_outer_quotes(value: str) -> str:
@@ -377,7 +616,7 @@ def _is_ffx_dll(filename_lower: str) -> bool:
 
 
 def resolve_game_exe_dir(
-    install_dir: Path, shortcut_exe: str | None = None
+    install_dir: Path, shortcut_exe: str | None = None, app_id: int = 0
 ) -> tuple[Path | None, list[str]]:
     """Find the most likely game binary directory and ranked candidate directories."""
     shortcut_path = _resolve_valid_shortcut_exe(install_dir, shortcut_exe)
@@ -387,6 +626,14 @@ def resolve_game_exe_dir(
         if prioritized_dir is not None and prioritized_dir.is_dir():
             return prioritized_dir, [str(prioritized_dir)]
         return None, []
+
+    # Check if compat profile specifies a preferred exe rel path
+    compat_prof = GAME_COMPAT_PROFILES.get(int(app_id), {}) if app_id else {}
+    pref_rel = compat_prof.get("preferred_exe_rel")
+    if pref_rel and shortcut_exe is None:
+        cand_pref = install_dir / pref_rel
+        if cand_pref.is_file():
+            prioritized_dir = cand_pref.parent
 
     dir_records: list[dict[str, Any]] = []
     global_max_size = 0
@@ -414,6 +661,25 @@ def resolve_game_exe_dir(
         files_lower = {f.lower() for f in files}
         rel_posix_lower = "/".join(rel_parts).lower()
 
+        # Inspect binary headers for pe32/elf vs pe64/imports_d3d12
+        has_pe64_or_stub = False
+        has_pe32_or_elf = False
+        dir_d3d12 = False
+
+        for ef in exe_files:
+            binfo = inspect_binary_header(cur_path / ef)
+            kind = binfo.get("kind")
+            if kind in ("pe64", "stub"):
+                has_pe64_or_stub = True
+                if binfo.get("imports_d3d12"):
+                    dir_d3d12 = True
+            elif kind in ("pe32", "elf"):
+                has_pe32_or_elf = True
+
+        # Skip folder if it contains only pe32 or elf binaries and no pe64/stub binaries exist anywhere in folder
+        if has_pe32_or_elf and not has_pe64_or_stub:
+            continue
+
         dir_bonus = 0
         if "engine/binaries" in rel_posix_lower:
             dir_bonus -= 80
@@ -427,7 +693,12 @@ def resolve_game_exe_dir(
             "nvngx_dlss.dll" in files_lower
             or "libxess.dll" in files_lower
             or any(_is_ffx_dll(f) for f in files_lower)
+            or dir_d3d12
         ):
+            dir_bonus += 60
+        if dir_d3d12:
+            dir_bonus += 45
+        if "x64_dx12" in rel_posix_lower:
             dir_bonus += 60
 
         best_exe_score: int | None = None
@@ -668,7 +939,7 @@ def inspect_game_dir(
     """Inspect a game directory for binaries, native upscalers, anticheat, and HelixSR state."""
     install_path = Path(install_dir)
     best_dir, exe_candidates = resolve_game_exe_dir(
-        install_path, shortcut_exe=shortcut_exe
+        install_path, shortcut_exe=shortcut_exe, app_id=app_id
     )
 
     if exe_dir_override:
@@ -686,9 +957,17 @@ def inspect_game_dir(
 
     fsr31_lower_names = {n.lower() for n in FSR31_DLL_NAMES}
 
-    def _scan_tree(root: Path, relative_base: Path) -> None:
+    # Normalize name for anti-cheat matching
+    norm_name = re.sub(r"[\s_.-]+", "", name.lower()) if name else ""
+
+    def _scan_tree(root: Path, relative_base: Path) -> tuple[bool, bool, bool, bool]:
         if not root.is_dir():
-            return
+            return False, False, False, False
+        has_elf = False
+        has_pe32 = False
+        has_pe64_stub = False
+        has_re_pak = False
+
         for cur_root, dirs, files in os.walk(root):
             cur_path = Path(cur_root)
             try:
@@ -698,9 +977,9 @@ def inspect_game_dir(
 
             for d in dirs:
                 d_low = d.lower()
-                for sig in ANTICHEAT_SIGNATURES:
-                    if sig.lower() in d_low:
-                        found_anticheat.add(sig)
+                for sig_name, sig_tokens in ANTICHEAT_SIGNATURES_MAP:
+                    if any(tok in d_low for tok in sig_tokens):
+                        found_anticheat.add(sig_name)
 
             if depth >= 8:
                 dirs[:] = []
@@ -709,9 +988,22 @@ def inspect_game_dir(
 
             for fname in files:
                 f_low = fname.lower()
-                for sig in ANTICHEAT_SIGNATURES:
-                    if sig.lower() in f_low:
-                        found_anticheat.add(sig)
+                for sig_name, sig_tokens in ANTICHEAT_SIGNATURES_MAP:
+                    if any(tok in f_low for tok in sig_tokens):
+                        found_anticheat.add(sig_name)
+
+                if f_low in ("re_chunk_000.pak", "re_dlc_000.pak") or f_low.endswith(".pak") and "re_chunk" in f_low:
+                    has_re_pak = True
+
+                if f_low.endswith(".exe"):
+                    binfo = inspect_binary_header(cur_path / fname)
+                    kind = binfo.get("kind")
+                    if kind == "elf":
+                        has_elf = True
+                    elif kind == "pe32":
+                        has_pe32 = True
+                    elif kind in ("pe64", "stub"):
+                        has_pe64_stub = True
 
                 if f_low == "nvngx_dlss.dll":
                     found_upscalers.add("DLSS")
@@ -721,6 +1013,12 @@ def inspect_game_dir(
                     found_upscalers.add("FSR2")
                 elif f_low in fsr31_lower_names:
                     found_upscalers.add("FSR3.1")
+
+                # Filter out pe32 / elf DLLs
+                if f_low.endswith(".dll"):
+                    dbinfo = inspect_binary_header(cur_path / fname)
+                    if dbinfo.get("kind") in ("pe32", "elf"):
+                        continue
 
                 if _is_ffx_dll(f_low):
                     full_dll = cur_path / fname
@@ -732,21 +1030,81 @@ def inspect_game_dir(
                         seen_targets.add(rel_str)
                         fsr31_targets.append(rel_str)
 
-    _scan_tree(install_path, install_path)
+        return has_elf, has_pe32, has_pe64_stub, has_re_pak
+
+    has_elf, has_pe32, has_pe64_stub, has_re_pak = _scan_tree(install_path, install_path)
     if best_dir is not None and best_dir.is_dir():
         try:
             best_dir.relative_to(install_path)
         except ValueError:
             _scan_tree(best_dir, install_path)
 
+    # Also check norm_name against ANTICHEAT_SIGNATURES_MAP tokens
+    if norm_name:
+        for sig_name, sig_tokens in ANTICHEAT_SIGNATURES_MAP:
+            if any(tok in norm_name for tok in sig_tokens):
+                found_anticheat.add(sig_name)
+
     upscaler_order = ("DLSS", "XeSS", "FSR2", "FSR3.1")
     native_upscalers = [u for u in upscaler_order if u in found_upscalers]
-    fsr31_targets.sort()
+
+    # Sort fsr31_targets: targets in best_dir or install_path root rank ahead of deeper folders,
+    # and amd_fidelityfx_upscaler_dx12.dll ranks ahead of amd_fidelityfx_dx12.dll
+    def fsr_sort_key(t: str) -> tuple[int, int, int, str]:
+        p = Path(t)
+        depth = len(p.parts)
+        full_parent = (install_path / p).parent
+        is_root = 0 if (full_parent == install_path or (best_dir is not None and full_parent == best_dir)) else 1
+        name_l = p.name.lower()
+        name_priority = 0 if name_l == "amd_fidelityfx_upscaler_dx12.dll" else 1
+        return (is_root, depth, name_priority, name_l)
+
+    fsr31_targets.sort(key=fsr_sort_key)
     anticheat = [sig for sig in ANTICHEAT_SIGNATURES if sig in found_anticheat]
 
     installed_way, installed_version, proxy_dll = _detect_live_install_state(
         best_dir, install_path, fsr31_targets
     )
+
+    # Detect unsupported reason if best_dir is None and ELF/Linux binaries or only pe32 exist
+    unsupported_reason: str | None = None
+    if best_dir is None:
+        if has_elf:
+            unsupported_reason = "Linux/ELF native binaries detected (Windows x64 required for HelixSR)."
+        elif has_pe32 and not has_pe64_stub:
+            unsupported_reason = "32-bit x86 Windows binaries detected (64-bit x64 required for HelixSR)."
+        else:
+            unsupported_reason = "No compatible Windows x64 game executable found."
+
+    # Detect RE Engine
+    app_id_int = int(app_id) if app_id else 0
+    re_dict = RE_ENGINE_APP_IDS.get(app_id_int, {})
+    is_re_engine = bool(re_dict) or has_re_pak
+
+    fsr_install_upscaler = _read_fsr_install_upscaler(best_dir, install_path)
+
+    # Compatibility fields from GAME_COMPAT_PROFILES and RE_ENGINE_APP_IDS
+    compat_prof = GAME_COMPAT_PROFILES.get(app_id_int, {})
+    compat_note = compat_prof.get("compat_note") or compat_prof.get("note") or re_dict.get("note")
+    if is_re_engine and not compat_note:
+        compat_note = "RE Engine game detected. Compatible with REFramework and HelixSR-Scaler."
+
+    preferred_proxy_dll = compat_prof.get("preferred_proxy_dll") or re_dict.get("preferred_proxy_dll")
+    raw_req_env = (
+        compat_prof.get("required_launch_env")
+        or compat_prof.get("launch_env")
+        or re_dict.get("required_launch_env")
+        or re_dict.get("launch_env")
+        or ()
+    )
+    required_launch_env = list(raw_req_env)
+    dx11_scaler_bridge = bool(compat_prof.get("dx11_scaler_bridge", False))
+
+    unmanaged_proxy_warning: str | None = None
+    target_proxy = preferred_proxy_dll or "dxgi.dll"
+    if installed_way == "none" and best_dir is not None:
+        if (best_dir / target_proxy).is_file():
+            unmanaged_proxy_warning = f"Existing unmanaged {target_proxy} detected in game directory."
 
     if (
         fsr31_targets
@@ -758,7 +1116,7 @@ def inspect_game_dir(
         recommended_way = "s"
 
     return {
-        "app_id": int(app_id) & 0xFFFFFFFF if app_id else 0,
+        "app_id": app_id_int & 0xFFFFFFFF if app_id_int else 0,
         "name": name,
         "is_shortcut": bool(shortcut_exe),
         "install_dir": str(install_path),
@@ -772,7 +1130,33 @@ def inspect_game_dir(
         "installed_version": installed_version,
         "proxy_dll": proxy_dll,
         "launch_options": "",
+        "is_re_engine": is_re_engine,
+        "compat_note": compat_note,
+        "preferred_proxy_dll": preferred_proxy_dll,
+        "required_launch_env": required_launch_env,
+        "dx11_scaler_bridge": dx11_scaler_bridge,
+        "unsupported_reason": unsupported_reason,
+        "unmanaged_proxy_warning": unmanaged_proxy_warning,
+        "fsr_install_upscaler": fsr_install_upscaler,
     }
+
+
+def _read_fsr_install_upscaler(best_dir: Path | None, install_path: Path) -> str | None:
+    install_json_candidates: list[Path] = []
+    if best_dir is not None:
+        install_json_candidates.append(best_dir / "helixsr-install.json")
+    install_json_candidates.append(install_path / "helixsr-install.json")
+    for ij in install_json_candidates:
+        if ij.is_file():
+            try:
+                idata = json.loads(ij.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(idata, dict):
+                    up = idata.get("upscaler") or idata.get("fsr_upscaler")
+                    if isinstance(up, str) and up.strip():
+                        return up.strip()
+            except (OSError, ValueError):
+                pass
+    return None
 
 
 def inspect_game_cached(
@@ -798,11 +1182,13 @@ def inspect_game_cached(
 
     if cache_path is not None and not force_refresh and install_mtime_ns is not None:
         cache_data = _read_json_dict(cache_path)
-        candidate = cache_data.get(cache_key)
-        if isinstance(candidate, dict) and candidate.get("mtime_ns") == install_mtime_ns:
-            cached_exe_dir = candidate.get("exe_dir")
-            if cached_exe_dir is None or Path(str(cached_exe_dir)).is_dir():
-                cached_entry = candidate
+        # Check cache schema version 3
+        if cache_data.get("schema") == 3:
+            candidate = cache_data.get(cache_key)
+            if isinstance(candidate, dict) and candidate.get("mtime_ns") == install_mtime_ns:
+                cached_exe_dir = candidate.get("exe_dir")
+                if cached_exe_dir is None or Path(str(cached_exe_dir)).is_dir():
+                    cached_entry = candidate
 
     if cached_entry is not None:
         raw_exe_dir = cached_entry.get("exe_dir")
@@ -811,8 +1197,37 @@ def inspect_game_cached(
         installed_way, installed_version, proxy_dll = _detect_live_install_state(
             best_dir, install_path, fsr31_targets
         )
+        app_id_int = int(app_id) if app_id else 0
+        re_dict = RE_ENGINE_APP_IDS.get(app_id_int, {})
+        compat_prof = GAME_COMPAT_PROFILES.get(app_id_int, {})
+        is_re_engine = bool(cached_entry.get("is_re_engine", bool(re_dict)))
+        compat_note = (
+            cached_entry.get("compat_note")
+            or compat_prof.get("compat_note")
+            or compat_prof.get("note")
+            or re_dict.get("note")
+        )
+        preferred_proxy_dll = cached_entry.get("preferred_proxy_dll") or compat_prof.get("preferred_proxy_dll") or re_dict.get("preferred_proxy_dll")
+        raw_req_env = (
+            cached_entry.get("required_launch_env")
+            or compat_prof.get("required_launch_env")
+            or compat_prof.get("launch_env")
+            or re_dict.get("required_launch_env")
+            or re_dict.get("launch_env")
+            or ()
+        )
+        required_launch_env = list(raw_req_env)
+        dx11_scaler_bridge = bool(cached_entry.get("dx11_scaler_bridge", compat_prof.get("dx11_scaler_bridge", False)))
+        unsupported_reason = cached_entry.get("unsupported_reason")
+        unmanaged_proxy_warning: str | None = None
+        target_proxy = preferred_proxy_dll or "dxgi.dll"
+        if installed_way == "none" and best_dir is not None:
+            if (best_dir / target_proxy).is_file():
+                unmanaged_proxy_warning = f"Existing unmanaged {target_proxy} detected in game directory."
+        fsr_install_upscaler = _read_fsr_install_upscaler(best_dir, install_path)
+
         result: dict[str, Any] = {
-            "app_id": int(app_id) & 0xFFFFFFFF if app_id else 0,
+            "app_id": app_id_int & 0xFFFFFFFF if app_id_int else 0,
             "name": name,
             "is_shortcut": bool(shortcut_exe),
             "install_dir": str(install_path),
@@ -826,6 +1241,14 @@ def inspect_game_cached(
             "installed_version": installed_version,
             "proxy_dll": proxy_dll,
             "launch_options": "",
+            "is_re_engine": is_re_engine,
+            "compat_note": compat_note,
+            "preferred_proxy_dll": preferred_proxy_dll,
+            "required_launch_env": required_launch_env,
+            "dx11_scaler_bridge": dx11_scaler_bridge,
+            "unsupported_reason": unsupported_reason,
+            "unmanaged_proxy_warning": unmanaged_proxy_warning,
+            "fsr_install_upscaler": fsr_install_upscaler,
         }
     else:
         result = inspect_game_dir(
@@ -837,6 +1260,8 @@ def inspect_game_cached(
         )
         if cache_path is not None and install_mtime_ns is not None:
             cache_data = _read_json_dict(cache_path)
+            if cache_data.get("schema") != 3:
+                cache_data = {"schema": 3}
             cache_data[cache_key] = {
                 "mtime_ns": install_mtime_ns,
                 "exe_dir": result["exe_dir"],
@@ -845,6 +1270,14 @@ def inspect_game_cached(
                 "fsr31_targets": result["fsr31_targets"],
                 "anticheat": result["anticheat"],
                 "recommended_way": result["recommended_way"],
+                "is_re_engine": result["is_re_engine"],
+                "compat_note": result["compat_note"],
+                "preferred_proxy_dll": result["preferred_proxy_dll"],
+                "required_launch_env": result["required_launch_env"],
+                "dx11_scaler_bridge": result["dx11_scaler_bridge"],
+                "unsupported_reason": result["unsupported_reason"],
+                "unmanaged_proxy_warning": result["unmanaged_proxy_warning"],
+                "fsr_install_upscaler": result["fsr_install_upscaler"],
             }
             _atomic_write_json(cache_path, cache_data)
 

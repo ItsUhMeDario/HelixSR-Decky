@@ -1,6 +1,6 @@
 {
   "name": "helixsr-decky",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Decky Loader plugin to install, update, apply, and live-configure HelixSR and HelixSR-Scaler in Game Mode",
   "type": "module",
   "scripts": {

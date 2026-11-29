@@ -32,12 +32,22 @@ struct BridgeCommand {
 
     bool has_dx12_upscaler = false;
     int32_t dx12_upscaler = 0;
+    bool has_dx12_custom = false;
+    char dx12_custom[64] = {};
 
     bool has_vulkan_upscaler = false;
     int32_t vulkan_upscaler = 0;
+    bool has_vulkan_custom = false;
+    char vulkan_custom[64] = {};
 
     bool has_ffx_upscaler_index = false;
     int32_t ffx_upscaler_index = 0;
+
+    bool has_helixsr_dlss = false;
+    bool helixsr_dlss = false;
+
+    bool has_dlss_model = false;
+    char dlss_model[16] = {};
 
     bool has_ffx_fg_index = false;
     int32_t ffx_fg_index = 0;
@@ -166,6 +176,38 @@ inline bool parse_upscaler_value(const char* s, int32_t& out) noexcept {
             return true;
         }
     }
+    if (iequals(s, "ffx_12")) {
+        out = 8;
+        return true;
+    }
+    if (iequals(s, "auto")) {
+        out = 12;
+        return true;
+    }
+    return false;
+}
+
+inline bool parse_upscaler_or_custom(const char* s,
+                                     int32_t& out_code,
+                                     bool* out_has_custom,
+                                     char* out_custom,
+                                     size_t custom_cap) noexcept {
+    if (parse_upscaler_value(s, out_code)) {
+        if (out_has_custom && out_custom && custom_cap > 0) {
+            *out_has_custom = false;
+            out_custom[0] = '\0';
+        }
+        return true;
+    }
+    if (out_has_custom && out_custom && custom_cap > 0 && s && s[0] != '\0') {
+        const size_t len = std::strlen(s);
+        if (len < custom_cap) {
+            out_code = 7;  // Upscaler::FFX
+            *out_has_custom = true;
+            std::memcpy(out_custom, s, len + 1);
+            return true;
+        }
+    }
     return false;
 }
 
@@ -258,11 +300,29 @@ inline bool parse_command_ini(const char* buf, size_t len, BridgeCommand& out) n
         } else if (detail::iequals(key_buf, "Dx11Upscaler")) {
             out.has_dx11_upscaler = detail::parse_upscaler_value(val_buf, out.dx11_upscaler);
         } else if (detail::iequals(key_buf, "Dx12Upscaler")) {
-            out.has_dx12_upscaler = detail::parse_upscaler_value(val_buf, out.dx12_upscaler);
+            out.has_dx12_upscaler = detail::parse_upscaler_or_custom(
+                val_buf,
+                out.dx12_upscaler,
+                &out.has_dx12_custom,
+                out.dx12_custom,
+                sizeof(out.dx12_custom));
         } else if (detail::iequals(key_buf, "VulkanUpscaler")) {
-            out.has_vulkan_upscaler = detail::parse_upscaler_value(val_buf, out.vulkan_upscaler);
+            out.has_vulkan_upscaler = detail::parse_upscaler_or_custom(
+                val_buf,
+                out.vulkan_upscaler,
+                &out.has_vulkan_custom,
+                out.vulkan_custom,
+                sizeof(out.vulkan_custom));
         } else if (detail::iequals(key_buf, "FfxUpscalerIndex")) {
             out.has_ffx_upscaler_index = detail::parse_i32(val_buf, out.ffx_upscaler_index);
+        } else if (detail::iequals(key_buf, "HelixSRDlss") ||
+                   detail::iequals(key_buf, "HelixSR")) {
+            out.has_helixsr_dlss = detail::parse_bool(val_buf, out.helixsr_dlss);
+        } else if (detail::iequals(key_buf, "DlssModel")) {
+            if (vlen > 0 && vlen < sizeof(out.dlss_model)) {
+                std::memcpy(out.dlss_model, val_buf, vlen + 1);
+                out.has_dlss_model = true;
+            }
         } else if (detail::iequals(key_buf, "FfxFGIndex")) {
             out.has_ffx_fg_index = detail::parse_i32(val_buf, out.ffx_fg_index);
         } else if (detail::iequals(key_buf, "FGEnabled")) {

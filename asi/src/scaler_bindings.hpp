@@ -17,30 +17,42 @@ inline constexpr uint32_t kExpectedTimeDateStamp = 0x6afbd4d8u;
 inline constexpr uint32_t kExpectedSizeOfImage = 0x1c6c000u;
 
 inline constexpr uintptr_t kRenderMenuRva = 0x432940u;
-inline constexpr uintptr_t kRenderMenuCallsiteRva = 0x44726du;
-inline constexpr uint8_t kExpectedCallsiteBytes[5] = {0xE8, 0xCE, 0xB6, 0xFE, 0xFF};
+inline constexpr uintptr_t kRenderMenuCallsiteDxRva = 0x44726du;
+inline constexpr uint8_t kExpectedCallsiteDxBytes[5] = {0xE8, 0xCE, 0xB6, 0xFE, 0xFF};
+inline constexpr uintptr_t kRenderMenuCallsiteOverlayRva = 0x448971u;
+inline constexpr uint8_t kExpectedCallsiteOverlayBytes[5] = {0xE9, 0xCA, 0x9F, 0xFE, 0xFF};
 
 inline constexpr uintptr_t kMenuInitedRva = 0x1c03cf1u;
 inline constexpr uintptr_t kConfigPtrRva = 0x1c01d40u;
 inline constexpr uintptr_t kStateInstanceRva = 0x1bef3a0u;
+inline constexpr uintptr_t kHelixSrDlssCacheRva = 0x1bd0c18u;
 inline constexpr uintptr_t kUpdateDlssgOptionsRva = 0x285200u;
+inline constexpr uintptr_t kOptStringAssignRva = 0x3b73d0u;
+inline constexpr uintptr_t kOperatorDeleteSizedRva = 0x5c3bd4u;
 
 // State offsets relative to State::Instance().
-inline constexpr uintptr_t kStateCurrentApi = 0x98u;
+inline constexpr uintptr_t kStateCurrentApi = 0x640u;
+inline constexpr uintptr_t kStateSwapchainApi = 0x644u;
 inline constexpr uintptr_t kStateFgChanged = 0x43au;
-inline constexpr uintptr_t kStateScChanged = 0x490u;
+inline constexpr uintptr_t kStateScChanged = 0x43bu;
 inline constexpr uintptr_t kStateChangeBackendFirst = 0x668u;
 inline constexpr uintptr_t kStateChangeBackendLast = 0x670u;
 inline constexpr uintptr_t kStateNewBackend = 0x6a8u;
+inline constexpr uintptr_t kStateCurrentFeature = 0xad0u;
 
 // Config CustomOptional<T> offsets (verified against OptiScaler.dll v2.3.1).
+inline constexpr uintptr_t kCfgHelixSRDlss = 0x148u;                     // bool (6B)
 inline constexpr uintptr_t kCfgOverrideSharpness = 0xac8u;               // bool (6B)
 inline constexpr uintptr_t kCfgSharpness = 0xad0u;                       // float (24B)
+inline constexpr uintptr_t kCfgDlssModel = 0x11f0u;                      // std::string (0x78B)
 inline constexpr uintptr_t kCfgPauseFGInMenu = 0x12e0u;                  // bool (6B)
 inline constexpr uintptr_t kCfgDx11Upscaler = 0x1704u;                   // int32_t (24B)
 inline constexpr uintptr_t kCfgDx12Upscaler = 0x171cu;                   // int32_t (24B)
 inline constexpr uintptr_t kCfgVulkanUpscaler = 0x1734u;                 // int32_t (24B)
-inline constexpr uintptr_t kCfgFfxUpscalerIndex = 0x1898u;               // int32_t (24B)
+inline constexpr uintptr_t kCfgFfxUpscalerIndex = 0x178cu;               // int32_t (24B)
+inline constexpr uintptr_t kCfgDx12CustomUpscaler = 0x17a8u;             // std::string (0x78B)
+inline constexpr uintptr_t kCfgVulkanCustomUpscaler = 0x1820u;           // std::string (0x78B)
+inline constexpr uintptr_t kCfgFfxVkUpscalerIndex = 0x1898u;             // int32_t (24B)
 inline constexpr uintptr_t kCfgFfxFGIndex = 0x18b0u;                     // int32_t (24B)
 inline constexpr uintptr_t kCfgFGEnabled = 0x1dceu;                      // bool (6B)
 inline constexpr uintptr_t kCfgFGDLSSGOverrideInterpCount = 0x205cu;     // int32_t (24B)
@@ -55,10 +67,24 @@ struct ChangeBackendEntry {
 };
 static_assert(sizeof(ChangeBackendEntry) == 8, "ChangeBackendEntry must be 8 bytes");
 
+struct MsvcStdString {
+    union {
+        char buf[16];
+        const char* ptr;
+    };
+    uint64_t size;
+    uint64_t cap;
+};
+static_assert(sizeof(MsvcStdString) == 32, "MsvcStdString must be 32 bytes");
+
 struct StateSnapshot {
     bool menu_inited = false;
+    bool upscaler_active = false;
     uint32_t api = 0;
     int32_t active_backend = -1;
+    int32_t ffx_index = 0;
+    char custom_upscaler[64] = {};
+    char dlss_model[16] = {};
 };
 
 inline bool verify_core_pe(HMODULE core_module, uintptr_t& out_base) noexcept {
@@ -89,8 +115,10 @@ inline bool verify_core_pe(HMODULE core_module, uintptr_t& out_base) noexcept {
 }
 
 inline bool verify_render_menu_callsite(uintptr_t core_base) noexcept {
-    const auto* bytes = reinterpret_cast<const uint8_t*>(core_base + kRenderMenuCallsiteRva);
-    return std::memcmp(bytes, kExpectedCallsiteBytes, sizeof(kExpectedCallsiteBytes)) == 0;
+    const auto* dx_bytes = reinterpret_cast<const uint8_t*>(core_base + kRenderMenuCallsiteDxRva);
+    const auto* ov_bytes = reinterpret_cast<const uint8_t*>(core_base + kRenderMenuCallsiteOverlayRva);
+    return std::memcmp(dx_bytes, kExpectedCallsiteDxBytes, sizeof(kExpectedCallsiteDxBytes)) == 0 &&
+           std::memcmp(ov_bytes, kExpectedCallsiteOverlayBytes, sizeof(kExpectedCallsiteOverlayBytes)) == 0;
 }
 
 inline bool is_menu_inited(uintptr_t core_base) noexcept {
@@ -113,6 +141,11 @@ inline void write_opt_val(uint8_t* p, T v) noexcept {
     p[20] = 0;
 }
 
+inline void reset_opt_val(uint8_t* p) noexcept {
+    p[4] = 0;
+    p[20] = 0;
+}
+
 inline int32_t read_opt_i32(const uint8_t* p) noexcept {
     if (!p) {
         return -1;
@@ -122,11 +155,90 @@ inline int32_t read_opt_i32(const uint8_t* p) noexcept {
         std::memcpy(&val, p, sizeof(val));
         return val;
     }
-    if (p[16] != 0) {
-        std::memcpy(&val, p + 12, sizeof(val));
-        return val;
+    std::memcpy(&val, p + 8, sizeof(val));
+    return val;
+}
+
+inline void write_opt_string(uintptr_t core_base, uint8_t* opt, const char* str) noexcept {
+    if (!core_base || !opt || !str) {
+        return;
     }
-    return -1;
+    MsvcStdString s{};
+    const size_t len = std::strlen(str);
+    if (len <= 15u) {
+        if (len > 0u) {
+            std::memcpy(s.buf, str, len);
+        }
+        s.buf[len] = '\0';
+        s.size = len;
+        s.cap = 15u;
+    } else {
+        s.ptr = str;
+        s.size = len;
+        s.cap = len | 0xFu;
+    }
+    opt[0x70] = 0;
+    auto assign_fn = reinterpret_cast<void (*)(void*, const MsvcStdString*)>(
+        core_base + kOptStringAssignRva);
+    assign_fn(opt, &s);
+}
+
+inline void reset_opt_string(uintptr_t core_base, uint8_t* opt) noexcept {
+    if (!core_base || !opt) {
+        return;
+    }
+    opt[0x70] = 0;
+    if (opt[0x20] != 1) {
+        return;
+    }
+    uint64_t cap = 0;
+    std::memcpy(&cap, opt + 0x18, sizeof(cap));
+    if (cap >= 0x10u) {
+        uint8_t* ptr = nullptr;
+        std::memcpy(&ptr, opt, sizeof(ptr));
+        if (ptr) {
+            uint64_t dealloc_size = cap + 1u;
+            void* raw_ptr = ptr;
+            if (dealloc_size >= 0x1000u) {
+                std::memcpy(&raw_ptr, ptr - 8, sizeof(raw_ptr));
+                dealloc_size = cap + 0x28u;
+            }
+            auto op_delete = reinterpret_cast<void (*)(void*, uint64_t)>(
+                core_base + kOperatorDeleteSizedRva);
+            op_delete(raw_ptr, dealloc_size);
+        }
+    }
+    std::memset(opt, 0, 0x20);
+    opt[0x20] = 0;
+}
+
+inline void read_opt_string_cstr(const uint8_t* opt, char* out, size_t out_cap) noexcept {
+    if (!out || out_cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!opt || opt[0x20] != 1) {
+        return;
+    }
+    uint64_t size = 0;
+    uint64_t cap = 0;
+    std::memcpy(&size, opt + 0x10, sizeof(size));
+    std::memcpy(&cap, opt + 0x18, sizeof(cap));
+    if (size == 0) {
+        return;
+    }
+    const char* src = nullptr;
+    if (cap >= 0x10u) {
+        std::memcpy(&src, opt, sizeof(src));
+    } else {
+        src = reinterpret_cast<const char*>(opt);
+    }
+    if (!src) {
+        return;
+    }
+    const size_t copy_len = (size < out_cap - 1u) ? static_cast<size_t>(size) : (out_cap - 1u);
+    std::memcpy(out, src, copy_len);
+    out[copy_len] = '\0';
 }
 
 inline int32_t current_api_upscaler(const uint8_t* cfg, uint32_t api) noexcept {
@@ -143,6 +255,20 @@ inline int32_t current_api_upscaler(const uint8_t* cfg, uint32_t api) noexcept {
         default:
             return -1;
     }
+}
+
+inline uint32_t read_active_api(const uint8_t* state) noexcept {
+    if (!state) {
+        return 0;
+    }
+    uint32_t api = 0;
+    std::memcpy(&api, state + kStateCurrentApi, sizeof(api));
+    if (api >= 1u && api <= 3u) {
+        return api;
+    }
+    uint32_t sc_api = 0;
+    std::memcpy(&sc_api, state + kStateSwapchainApi, sizeof(sc_api));
+    return (sc_api >= 1u && sc_api <= 3u) ? sc_api : api;
 }
 
 inline const char* api_to_string(uint32_t api) noexcept {
@@ -162,7 +288,7 @@ inline const char* backend_to_string(int32_t backend) noexcept {
     static constexpr const char* kNames[] = {
         "xess", "xess_12", "fsr21", "fsr21_12",
         "fsr22", "fsr22_12", "fsr23", "ffx",
-        "fsr31_12", "dlss", "dlss_12", "dlssd",
+        "ffx_12", "dlss", "dlss_12", "dlssd",
     };
     if (backend >= 0 && backend < static_cast<int32_t>(sizeof(kNames) / sizeof(kNames[0]))) {
         return kNames[backend];
@@ -211,8 +337,7 @@ inline void apply_command(uintptr_t core_base, const cmd::BridgeCommand& c) noex
     }
 
     uint8_t* state = reinterpret_cast<uint8_t*>(core_base + kStateInstanceRva);
-    uint32_t current_api = 0;
-    std::memcpy(&current_api, state + kStateCurrentApi, sizeof(current_api));
+    const uint32_t current_api = read_active_api(state);
 
     if (c.has_override_sharpness) {
         write_opt_bool(cfg + kCfgOverrideSharpness, c.override_sharpness);
@@ -224,14 +349,50 @@ inline void apply_command(uintptr_t core_base, const cmd::BridgeCommand& c) noex
         write_opt_bool(cfg + kCfgPauseFGInMenu, c.pause_fg_in_menu);
     }
 
+    if (c.has_helixsr_dlss) {
+        write_opt_bool(cfg + kCfgHelixSRDlss, c.helixsr_dlss);
+        *reinterpret_cast<volatile int32_t*>(core_base + kHelixSrDlssCacheRva) = -1;
+    }
+    if (c.has_dlss_model) {
+        if (cmd::detail::iequals(c.dlss_model, "auto")) {
+            reset_opt_string(core_base, cfg + kCfgDlssModel);
+        } else {
+            write_opt_string(core_base, cfg + kCfgDlssModel, c.dlss_model);
+        }
+    }
+
     if (c.has_dx11_upscaler) {
-        write_opt_val<int32_t>(cfg + kCfgDx11Upscaler, c.dx11_upscaler);
+        if (c.dx11_upscaler == 12) {
+            reset_opt_val(cfg + kCfgDx11Upscaler);
+        } else {
+            write_opt_val<int32_t>(cfg + kCfgDx11Upscaler, c.dx11_upscaler);
+        }
     }
     if (c.has_dx12_upscaler) {
-        write_opt_val<int32_t>(cfg + kCfgDx12Upscaler, c.dx12_upscaler);
+        if (c.has_dx12_custom) {
+            write_opt_val<int32_t>(cfg + kCfgDx12Upscaler, 7);
+            write_opt_string(core_base, cfg + kCfgDx12CustomUpscaler, c.dx12_custom);
+        } else {
+            reset_opt_string(core_base, cfg + kCfgDx12CustomUpscaler);
+            if (c.dx12_upscaler == 12) {
+                reset_opt_val(cfg + kCfgDx12Upscaler);
+            } else {
+                write_opt_val<int32_t>(cfg + kCfgDx12Upscaler, c.dx12_upscaler);
+            }
+        }
     }
     if (c.has_vulkan_upscaler) {
-        write_opt_val<int32_t>(cfg + kCfgVulkanUpscaler, c.vulkan_upscaler);
+        if (c.has_vulkan_custom) {
+            write_opt_val<int32_t>(cfg + kCfgVulkanUpscaler, 7);
+            write_opt_string(core_base, cfg + kCfgVulkanCustomUpscaler, c.vulkan_custom);
+        } else {
+            reset_opt_string(core_base, cfg + kCfgVulkanCustomUpscaler);
+            if (c.vulkan_upscaler == 12) {
+                reset_opt_val(cfg + kCfgVulkanUpscaler);
+            } else {
+                write_opt_val<int32_t>(cfg + kCfgVulkanUpscaler, c.vulkan_upscaler);
+            }
+        }
     }
 
     bool trigger_backend_change = false;
@@ -241,20 +402,35 @@ inline void apply_command(uintptr_t core_base, const cmd::BridgeCommand& c) noex
         target_backend = c.dx11_upscaler;
     } else if (current_api == 2 && c.has_dx12_upscaler) {
         trigger_backend_change = true;
-        target_backend = c.dx12_upscaler;
+        target_backend = c.has_dx12_custom ? 7 : c.dx12_upscaler;
     } else if (current_api == 3 && c.has_vulkan_upscaler) {
         trigger_backend_change = true;
-        target_backend = c.vulkan_upscaler;
+        target_backend = c.has_vulkan_custom ? 7 : c.vulkan_upscaler;
+    }
+
+    if ((target_backend == 9 || target_backend == 10) &&
+        !(c.has_helixsr_dlss && !c.helixsr_dlss)) {
+        write_opt_bool(cfg + kCfgHelixSRDlss, true);
+        *reinterpret_cast<volatile int32_t*>(core_base + kHelixSrDlssCacheRva) = -1;
     }
 
     if (c.has_ffx_upscaler_index) {
         write_opt_val<int32_t>(cfg + kCfgFfxUpscalerIndex, c.ffx_upscaler_index);
+        write_opt_val<int32_t>(cfg + kCfgFfxVkUpscalerIndex, c.ffx_upscaler_index);
         if (!trigger_backend_change) {
             const int32_t upscaler = current_api_upscaler(cfg, current_api);
             if (upscaler >= 0 && upscaler <= 11) {
                 trigger_backend_change = true;
                 target_backend = upscaler;
             }
+        }
+    }
+
+    if (c.has_dlss_model && !trigger_backend_change) {
+        const int32_t upscaler = current_api_upscaler(cfg, current_api);
+        if (upscaler >= 0 && upscaler <= 11) {
+            trigger_backend_change = true;
+            target_backend = upscaler;
         }
     }
 
@@ -309,11 +485,27 @@ inline StateSnapshot capture_snapshot(uintptr_t core_base) noexcept {
     snap.menu_inited = is_menu_inited(core_base);
 
     const uint8_t* state = reinterpret_cast<const uint8_t*>(core_base + kStateInstanceRva);
-    std::memcpy(&snap.api, state + kStateCurrentApi, sizeof(snap.api));
+    snap.api = read_active_api(state);
+
+    const void* cur_feat = nullptr;
+    std::memcpy(&cur_feat, state + kStateCurrentFeature, sizeof(cur_feat));
+    snap.upscaler_active = (cur_feat != nullptr);
 
     const uint8_t* cfg = *reinterpret_cast<const uint8_t* const*>(core_base + kConfigPtrRva);
     if (cfg) {
         snap.active_backend = current_api_upscaler(cfg, snap.api);
+        const int32_t idx = read_opt_i32(cfg + kCfgFfxUpscalerIndex);
+        snap.ffx_index = (idx >= 0) ? idx : 0;
+        if (snap.api == 2) {
+            read_opt_string_cstr(cfg + kCfgDx12CustomUpscaler,
+                                 snap.custom_upscaler,
+                                 sizeof(snap.custom_upscaler));
+        } else if (snap.api == 3) {
+            read_opt_string_cstr(cfg + kCfgVulkanCustomUpscaler,
+                                 snap.custom_upscaler,
+                                 sizeof(snap.custom_upscaler));
+        }
+        read_opt_string_cstr(cfg + kCfgDlssModel, snap.dlss_model, sizeof(snap.dlss_model));
     }
     if (snap.active_backend < 0 || snap.active_backend > 11) {
         int32_t nb = -1;

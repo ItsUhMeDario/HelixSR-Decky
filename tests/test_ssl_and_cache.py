@@ -407,7 +407,7 @@ class TestMainPluginNewRpcs(unittest.IsolatedAsyncioTestCase):
                     saved["build_options"],
                     {
                         "build_preset_k": True,
-                        "no_fg": False,
+                        "no_fg": True,
                         "vulkan": True,
                         "rebuild": False,
                     },
@@ -423,7 +423,7 @@ class TestMainPluginNewRpcs(unittest.IsolatedAsyncioTestCase):
                     status["build_options"],
                     {
                         "build_preset_k": True,
-                        "no_fg": False,
+                        "no_fg": True,
                         "vulkan": True,
                         "rebuild": False,
                     },

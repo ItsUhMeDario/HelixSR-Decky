@@ -22,87 +22,50 @@ export interface ScalerSettingsSectionProps {
   isRunning: boolean;
 }
 
-const UPSCALER_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "dlss", label: "HLX DLSS (dlss)" },
-  { data: "ffx", label: "HLX FSR 4 (ffx)" },
-  { data: "xess", label: "XeSS (xess)" },
-  { data: "fsr22", label: "FSR 2.2 (fsr22)" },
-  { data: "fsr21", label: "FSR 2.1 (fsr21)" },
-];
+type UpscalerModelId =
+  | "auto"
+  | "hlx_fsr4"
+  | "hlx_fsr4_full"
+  | "hlx_dlss"
+  | "hlx_dlss_k"
+  | "amd_fsr"
+  | "xess"
+  | "fsr22";
 
-const FFX_INDEX_OPTIONS: SingleDropdownOption[] = [
-  { data: "0", label: "0 - HLX FSR 4" },
-  { data: "1", label: "1 - HLX FSR 4 Full" },
-  { data: "2", label: "2 - AMD FSR 3.1" },
-];
-
-const FG_INTERP_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "2", label: "2x" },
-  { data: "3", label: "3x" },
-  { data: "4", label: "4x" },
-  { data: "5", label: "5x" },
-  { data: "6", label: "6x" },
-];
-
-const INT8_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "on", label: "On" },
-  { data: "off", label: "Off" },
-];
-
-const DEEP_REUSE_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "exact", label: "Exact" },
-  { data: "1:2", label: "1:2" },
-  { data: "1:4", label: "1:4" },
-];
-
-const WAVE_SIZE_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "64", label: "64" },
-  { data: "32", label: "32" },
-];
-
-const QUICK_FLOW_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "off", label: "Off" },
-  { data: "fast", label: "Fast" },
-  { data: "fastest", label: "Fastest" },
-];
-
-const FG_INPUT_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "nvngxfg", label: "nvngxfg" },
-];
-
-const FG_NVNGX_REPLACEMENT_OPTIONS: SingleDropdownOption[] = [
-  { data: "HelixSR-FG", label: "HelixSR-FG" },
-  { data: "auto", label: "Auto" },
-];
-
-const ON_OFF_OPTIONS: SingleDropdownOption[] = [
-  { data: "on", label: "On" },
-  { data: "off", label: "Off" },
-];
-
-const SPOOF_OPTIONS: SingleDropdownOption[] = [
-  { data: "auto", label: "Auto" },
-  { data: "true", label: "True" },
-  { data: "false", label: "False" },
-];
-
-const NETWORK_RESOLUTION_OPTIONS: SingleDropdownOption[] = [
-  { data: "full", label: "Full" },
-  { data: "fast", label: "Fast" },
-];
+const MODEL_DRAFT_KEYS = [
+  "Dx12Upscaler",
+  "Dx11Upscaler",
+  "VulkanUpscaler",
+  "FfxUpscalerIndex",
+  "HelixSRDlss",
+  "DlssModel",
+] as const;
 
 const SHARPENER_OPTIONS: SingleDropdownOption[] = [
   { data: "off", label: "Off" },
   { data: "rcas", label: "AMD RCAS" },
   { data: "nvidia", label: "NVIDIA" },
 ];
+
+const FRIENDLY_MODEL_NAMES: Record<string, string> = {
+  auto: "Auto",
+  hlx_fsr4: "HLX FSR 4",
+  "HLX FSR 4 Full": "HLX FSR 4 Full",
+  hlx_fsr4_full: "HLX FSR 4 Full",
+  hlx_dlss: "HLX DLSS",
+  hlx_dlss_k: "HLX DLSS (Preset K)",
+  amd_fsr: "AMD FSR 3.1",
+  ffx: "HLX FSR 4",
+  ffx_12: "HLX FSR 4",
+  dlss: "HLX DLSS",
+  dlss_12: "HLX DLSS",
+  xess: "Intel XeSS",
+  xess_12: "Intel XeSS",
+  fsr22: "AMD FSR 2.2",
+  fsr22_12: "AMD FSR 2.2",
+  fsr21: "AMD FSR 2.1",
+  fsr21_12: "AMD FSR 2.1",
+};
 
 function parseBoolSetting(raw: string | undefined, fallback: boolean): boolean {
   if (raw === undefined) {
@@ -176,27 +139,87 @@ function normalizeChoice(
   return ci ? String(ci.data) : fallback;
 }
 
+function formatFriendlyModel(raw: string | null | undefined): string {
+  if (!raw) {
+    return "";
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "unknown") {
+    return "";
+  }
+  return FRIENDLY_MODEL_NAMES[trimmed] ?? trimmed;
+}
+
+const NOTICE_BOX_BASE_STYLE = {
+  width: "100%",
+  maxWidth: "100%",
+  boxSizing: "border-box" as const,
+  padding: "8px 10px",
+  borderRadius: "6px",
+  fontSize: "12px",
+  lineHeight: 1.35,
+  overflowWrap: "anywhere" as const,
+  wordBreak: "break-word" as const,
+};
+
 /**
  * Live ASI + INI settings panel for HelixSR-Scaler and compact helixsr.ini controls for FSR 3.1 drop-in.
  */
 export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSectionProps) {
   const qamVisible = typeof useQuickAccessVisible === "function" ? useQuickAccessVisible() : true;
   const way = game.installed_way === "fsr" ? "fsr" : "scaler";
-  const [settings, setSettings] = useState<Record<string, string>>({});
+
+  const [savedSettings, setSavedSettings] = useState<Record<string, string>>({});
+  const [draftSettings, setDraftSettings] = useState<Record<string, string>>({});
   const [liveState, setLiveState] = useState<LiveState>({ connected: false });
   const [loading, setLoading] = useState(true);
   const [busyPreset, setBusyPreset] = useState<PresetId | null>(null);
   const [togglingOverlay, setTogglingOverlay] = useState(false);
   const [notice, setNotice] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [hasHelixsrIni, setHasHelixsrIni] = useState(false);
+  const [fsrUpscaler, setFsrUpscaler] = useState<string | null>(null);
+  const [presetKAvailable, setPresetKAvailable] = useState(false);
+  const [dropdownSyncEpoch, setDropdownSyncEpoch] = useState(0);
 
   const inFlightRef = useRef(false);
-  const lastLocalEditRef = useRef(0);
   const sliderTimersRef = useRef<Record<string, number>>({});
+  const dropdownOpenRef = useRef(false);
+  const dropdownTimerRef = useRef<number | null>(null);
+
+  const resetDropdownLock = useCallback(() => {
+    if (dropdownTimerRef.current !== null) {
+      window.clearTimeout(dropdownTimerRef.current);
+      dropdownTimerRef.current = null;
+    }
+    dropdownOpenRef.current = false;
+  }, []);
+
+  const markDropdownClosed = useCallback(() => {
+    if (dropdownTimerRef.current !== null) {
+      window.clearTimeout(dropdownTimerRef.current);
+    }
+    dropdownTimerRef.current = window.setTimeout(() => {
+      dropdownTimerRef.current = null;
+      dropdownOpenRef.current = false;
+    }, 500);
+  }, []);
+
+  const markDropdownOpen = useCallback(() => {
+    if (dropdownTimerRef.current !== null) {
+      window.clearTimeout(dropdownTimerRef.current);
+    }
+    dropdownOpenRef.current = true;
+    dropdownTimerRef.current = window.setTimeout(() => {
+      dropdownTimerRef.current = null;
+      dropdownOpenRef.current = false;
+    }, 15_000);
+  }, []);
 
   const clearSliderTimers = useCallback(() => {
     Object.values(sliderTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
     sliderTimersRef.current = {};
-  }, []);
+    resetDropdownLock();
+  }, [resetDropdownLock]);
 
   const fetchSettings = useCallback(
     async (silent = false) => {
@@ -207,7 +230,6 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
       if (!silent) {
         setLoading(true);
       }
-      const requestStart = Date.now();
       try {
         const res = await getGameSettings(game.exe_dir, way);
         if (!res.ok) {
@@ -217,9 +239,18 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
           return;
         }
         setLiveState(res.live_state ?? { connected: false });
-        // Avoid overwriting freshly dragged slider state if a local edit occurred after fetch started.
-        if (lastLocalEditRef.current <= requestStart) {
-          setSettings(res.settings ?? {});
+        if (res.has_helixsr_ini !== undefined) {
+          setHasHelixsrIni(Boolean(res.has_helixsr_ini));
+        }
+        if (res.fsr_upscaler !== undefined) {
+          setFsrUpscaler(res.fsr_upscaler ?? null);
+        }
+        if (res.preset_k_available !== undefined) {
+          setPresetKAvailable(Boolean(res.preset_k_available));
+        }
+        if (res.settings) {
+          setSavedSettings(res.settings);
+          setDropdownSyncEpoch((n) => n + 1);
         }
       } catch (err) {
         if (!silent) {
@@ -241,6 +272,7 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
   useEffect(() => {
     clearSliderTimers();
     setNotice(null);
+    setDraftSettings({});
     void fetchSettings(false);
     return () => clearSliderTimers();
   }, [clearSliderTimers, fetchSettings]);
@@ -249,55 +281,135 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
     if (!qamVisible || way !== "scaler" || !isRunning) {
       return;
     }
-    void fetchSettings(true);
-    const intervalId = window.setInterval(() => {
-      void fetchSettings(true);
+    const intervalId = window.setInterval(async () => {
+      if (dropdownOpenRef.current) {
+        return;
+      }
+      try {
+        const res = await getGameSettings(game.exe_dir, way);
+        if (res.ok) {
+          if (res.live_state) {
+            setLiveState((prev) => {
+              if (
+                prev.connected !== res.live_state.connected ||
+                prev.live_supported !== res.live_state.live_supported ||
+                prev.upscaler_active !== res.live_state.upscaler_active ||
+                prev.api !== res.live_state.api ||
+                prev.backend !== res.live_state.backend ||
+                prev.active_model !== res.live_state.active_model ||
+                prev.fg_active !== res.live_state.fg_active ||
+                prev.overlay_visible !== res.live_state.overlay_visible
+              ) {
+                return res.live_state;
+              }
+              return prev;
+            });
+          }
+          if (res.has_helixsr_ini !== undefined) {
+            setHasHelixsrIni(Boolean(res.has_helixsr_ini));
+          }
+          if (res.fsr_upscaler !== undefined) {
+            setFsrUpscaler(res.fsr_upscaler ?? null);
+          }
+          if (res.preset_k_available !== undefined) {
+            setPresetKAvailable(Boolean(res.preset_k_available));
+          }
+        }
+      } catch {}
     }, 2000);
     return () => window.clearInterval(intervalId);
-  }, [fetchSettings, isRunning, qamVisible, way]);
+  }, [game.exe_dir, isRunning, qamVisible, way]);
 
-  const commitUpdates = useCallback(
-    async (updates: Record<string, string>) => {
-      lastLocalEditRef.current = Date.now();
-      setSettings((prev) => ({ ...prev, ...updates }));
-      setNotice(null);
-      try {
-        const res = await updateGameSettings(game.exe_dir, updates, way);
-        if (!res.ok) {
-          setNotice({ text: res.error || "Failed to update setting.", isError: true });
-          return;
-        }
-        if (res.settings) {
-          setSettings(res.settings);
-        }
-        if (res.live_state) {
-          setLiveState(res.live_state);
-        }
-      } catch (err) {
-        setNotice({
-          text: err instanceof Error ? err.message : "Failed to save settings.",
-          isError: true,
-        });
-      }
-    },
-    [game.exe_dir, way]
+  const currentSettings = useMemo(
+    () => ({ ...savedSettings, ...draftSettings }),
+    [savedSettings, draftSettings]
   );
+
+  const pendingKeys = useMemo(
+    () => Object.keys(draftSettings).filter((k) => draftSettings[k] !== savedSettings[k]),
+    [draftSettings, savedSettings]
+  );
+  const pendingCount = pendingKeys.length;
+
+  const stageUpdates = useCallback((patch: Record<string, string>) => {
+    setDraftSettings((prev) => ({ ...prev, ...patch }));
+    setNotice(null);
+  }, []);
+
+  const handleApplyDraft = async () => {
+    if (pendingCount === 0) {
+      return;
+    }
+    setLoading(true);
+    setNotice(null);
+    try {
+      const payload: Record<string, string> = {};
+      for (const k of pendingKeys) {
+        payload[k] = draftSettings[k];
+      }
+      const res = await updateGameSettings(game.exe_dir, payload, way);
+      if (!res.ok) {
+        setNotice({ text: res.error || "Failed to save settings.", isError: true });
+        return;
+      }
+      const newSaved = res.settings ?? { ...savedSettings, ...payload };
+      setSavedSettings(newSaved);
+      setDraftSettings({});
+      if (res.live_state) {
+        setLiveState(res.live_state);
+      }
+      if (res.has_helixsr_ini !== undefined) {
+        setHasHelixsrIni(Boolean(res.has_helixsr_ini));
+      }
+      if (res.fsr_upscaler !== undefined) {
+        setFsrUpscaler(res.fsr_upscaler ?? null);
+      }
+      if (res.preset_k_available !== undefined) {
+        setPresetKAvailable(Boolean(res.preset_k_available));
+      }
+      if (way === "scaler" && res.live_applied) {
+        if (res.live_state?.upscaler_active === false) {
+          setNotice({
+            text: `Applied ${pendingKeys.length} change(s). Enable DLSS, FSR, or XeSS in-game to see it on screen.`,
+          });
+        } else {
+          setNotice({ text: `Applied ${pendingKeys.length} change(s) live.` });
+        }
+      } else if (way === "scaler" && res.live_sent && res.live_state?.connected) {
+        setNotice({
+          text: `Saved ${pendingKeys.length} change(s) to INI. Live apply was not confirmed by the game — check the in-game overlay or restart the game.`,
+        });
+      } else {
+        setNotice({ text: `Saved ${pendingKeys.length} change(s).` });
+      }
+    } catch (err) {
+      setNotice({
+        text: err instanceof Error ? err.message : "Failed to save settings.",
+        isError: true,
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDiscardDraft = () => {
+    setDraftSettings({});
+    setDropdownSyncEpoch((n) => n + 1);
+    setNotice(null);
+  };
 
   const scheduleSliderUpdate = useCallback(
     (key: string, formattedValue: string) => {
-      lastLocalEditRef.current = Date.now();
-      setSettings((prev) => ({ ...prev, [key]: formattedValue }));
-
+      stageUpdates({ [key]: formattedValue });
       const existing = sliderTimersRef.current[key];
       if (existing !== undefined) {
         window.clearTimeout(existing);
       }
       sliderTimersRef.current[key] = window.setTimeout(() => {
         delete sliderTimersRef.current[key];
-        void commitUpdates({ [key]: formattedValue });
       }, 150);
     },
-    [commitUpdates]
+    [stageUpdates]
   );
 
   const handleApplyPreset = async (presetId: PresetId) => {
@@ -310,7 +422,9 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
         return;
       }
       if (res.settings) {
-        setSettings(res.settings);
+        setSavedSettings(res.settings);
+        setDraftSettings({});
+        setDropdownSyncEpoch((n) => n + 1);
       }
       if (res.live_state) {
         setLiveState(res.live_state);
@@ -318,7 +432,6 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
       const labels: Record<PresetId, string> = {
         deck_balanced: "Deck Balanced",
         deck_quality: "Deck Quality",
-        smooth_fg: "Smooth FG",
       };
       setNotice({ text: `Applied ${labels[presetId]} preset.` });
     } catch (err) {
@@ -360,159 +473,235 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
     [liveState.api]
   );
 
-  const selectedUpscaler = useMemo(() => {
-    const key = activeUpscalerKey ?? "Dx12Upscaler";
-    return normalizeChoice(settings[key], UPSCALER_OPTIONS, "auto");
-  }, [activeUpscalerKey, settings]);
+  const isDx11 = activeUpscalerKey === "Dx11Upscaler";
+  const isVulkan = activeUpscalerKey === "VulkanUpscaler";
 
-  const handleUpscalerChange = (opt: SingleDropdownOption) => {
-    const val = String(opt.data);
-    if (activeUpscalerKey) {
-      void commitUpdates({ [activeUpscalerKey]: val });
-    } else {
-      // When no running graphics API is reported, apply consistently across DX12/DX11/Vulkan.
-      void commitUpdates({
-        Dx12Upscaler: val,
-        Dx11Upscaler: val,
-        VulkanUpscaler: val,
-      });
+  const selectedModel = useMemo<UpscalerModelId>(() => {
+    const key = activeUpscalerKey ?? "Dx12Upscaler";
+    const raw = (currentSettings[key] ?? "auto").trim();
+    const lower = raw.toLowerCase();
+    const ffxIdx = (currentSettings.FfxUpscalerIndex ?? "0").trim().toLowerCase();
+    const dlssModel = (currentSettings.DlssModel ?? "auto").trim().toLowerCase();
+
+    if (lower === "hlx fsr 4 full") {
+      return "hlx_fsr4_full";
     }
+    if (lower === "dlss" || lower === "dlss_12" || lower === "dlssd") {
+      return dlssModel === "k" && presetKAvailable ? "hlx_dlss_k" : "hlx_dlss";
+    }
+    if (lower === "ffx" || lower === "ffx_12" || lower === "fsr31_12") {
+      return ffxIdx !== "" && ffxIdx !== "0" && ffxIdx !== "auto" ? "amd_fsr" : "hlx_fsr4";
+    }
+    if (lower === "xess" || lower === "xess_12") {
+      return "xess";
+    }
+    if (lower.startsWith("fsr22") || lower.startsWith("fsr21") || lower === "fsr23") {
+      return "fsr22";
+    }
+    return "auto";
+  }, [activeUpscalerKey, currentSettings, presetKAvailable]);
+
+  const includeFsr4Full = (!isDx11 && !isVulkan) || selectedModel === "hlx_fsr4_full";
+  const includeDlss = !isVulkan || selectedModel === "hlx_dlss" || selectedModel === "hlx_dlss_k";
+  const includeDlssK = includeDlss && (presetKAvailable || selectedModel === "hlx_dlss_k");
+
+  const modelOptions = useMemo<SingleDropdownOption[]>(() => {
+    const opts: SingleDropdownOption[] = [
+      { data: "auto", label: "Auto (Default)" },
+      { data: "hlx_fsr4", label: "HLX FSR 4" },
+    ];
+    if (includeFsr4Full) {
+      opts.push({ data: "hlx_fsr4_full", label: "HLX FSR 4 Full" });
+    }
+    if (includeDlss) {
+      opts.push({ data: "hlx_dlss", label: "HLX DLSS" });
+      if (includeDlssK) {
+        opts.push({ data: "hlx_dlss_k", label: "HLX DLSS (Preset K)" });
+      }
+    }
+    opts.push({ data: "amd_fsr", label: "AMD FSR 3.1" });
+    opts.push({ data: "xess", label: "Intel XeSS" });
+    opts.push({ data: "fsr22", label: "AMD FSR 2.2" });
+    return opts;
+  }, [includeFsr4Full, includeDlss, includeDlssK]);
+
+  const handleModelChange = (opt: SingleDropdownOption) => {
+    markDropdownClosed();
+    const modelId = String(opt.data) as UpscalerModelId;
+    const patch: Record<string, string> = {};
+
+    const applyApiUpscalers = (dx12: string, dx11: string, vk: string) => {
+      if (activeUpscalerKey === "Dx11Upscaler") {
+        patch.Dx11Upscaler = dx11;
+      } else if (activeUpscalerKey === "VulkanUpscaler") {
+        patch.VulkanUpscaler = vk;
+      } else if (activeUpscalerKey === "Dx12Upscaler") {
+        patch.Dx12Upscaler = dx12;
+      } else {
+        patch.Dx12Upscaler = dx12;
+        patch.Dx11Upscaler = dx11;
+        patch.VulkanUpscaler = vk;
+      }
+    };
+
+    switch (modelId) {
+      case "hlx_fsr4":
+        applyApiUpscalers("ffx", "ffx_12", "ffx_12");
+        patch.FfxUpscalerIndex = "0";
+        break;
+      case "hlx_fsr4_full":
+        if (activeUpscalerKey === "Dx12Upscaler") {
+          patch.Dx12Upscaler = "HLX FSR 4 Full";
+        } else {
+          patch.Dx12Upscaler = "HLX FSR 4 Full";
+          patch.Dx11Upscaler = "ffx_12";
+          patch.VulkanUpscaler = "ffx_12";
+        }
+        patch.FfxUpscalerIndex = "0";
+        break;
+      case "hlx_dlss":
+        applyApiUpscalers("dlss", "dlss_12", "ffx_12");
+        patch.HelixSRDlss = "true";
+        patch.DlssModel = "e";
+        break;
+      case "hlx_dlss_k":
+        applyApiUpscalers("dlss", "dlss_12", "ffx_12");
+        patch.HelixSRDlss = "true";
+        patch.DlssModel = "k";
+        break;
+      case "amd_fsr":
+        applyApiUpscalers("ffx", "ffx_12", "ffx_12");
+        patch.FfxUpscalerIndex = "1";
+        break;
+      case "xess":
+        applyApiUpscalers("xess", "xess_12", "xess");
+        break;
+      case "fsr22":
+        applyApiUpscalers("fsr22", "fsr22_12", "fsr22");
+        break;
+      case "auto":
+      default:
+        applyApiUpscalers("auto", "auto", "auto");
+        patch.FfxUpscalerIndex = "0";
+        patch.DlssModel = "auto";
+        break;
+    }
+
+    setDraftSettings((prev) => {
+      const next = { ...prev };
+      for (const k of MODEL_DRAFT_KEYS) {
+        delete next[k];
+      }
+      return { ...next, ...patch };
+    });
+    setNotice(null);
   };
 
-  const fgEnabled = parseBoolSetting(settings.FGEnabled, false);
-  const forceDmfg = parseBoolSetting(settings.FGDLSSGOverrideForceDMFG, false);
-  const dmfgTargetFps = Math.round(
-    parseNumberSetting(settings.FGDLSSGFramerateTargetDMFG, 60, 30, 120)
-  );
-  const overrideSharpness = parseBoolSetting(settings.OverrideSharpness, false);
-  const sharpnessValue = parseNumberSetting(settings.Sharpness, 0.3, 0, 1);
-  const pauseFgInMenu = parseBoolSetting(settings.PauseFGInMenu, true);
+  const overrideSharpness = parseBoolSetting(currentSettings.OverrideSharpness, false);
+  const sharpnessValue = parseNumberSetting(currentSettings.Sharpness, 0.3, 0, 1);
 
-  const ffxUpscalerIndex = normalizeChoice(settings.FfxUpscalerIndex, FFX_INDEX_OPTIONS, "0");
-  const fgInterpCount = normalizeChoice(
-    settings.FGDLSSGOverrideInterpolationCount,
-    FG_INTERP_OPTIONS,
-    "auto"
-  );
+  const sharpenerVal = normalizeChoice(currentSettings.Sharpener, SHARPENER_OPTIONS, "off");
 
-  const int8Val = normalizeChoice(settings.Int8, INT8_OPTIONS, "auto");
-  const deepReuseVal = normalizeChoice(settings.DeepReuse, DEEP_REUSE_OPTIONS, "auto");
-  const waveSizeVal = normalizeChoice(settings.WaveSize, WAVE_SIZE_OPTIONS, "auto");
-  const quickFlowVal = normalizeChoice(settings.QuickFlow, QUICK_FLOW_OPTIONS, "auto");
-  const fgInputVal = normalizeChoice(settings.FGInput, FG_INPUT_OPTIONS, "auto");
-  const fgNvngxVal = normalizeChoice(
-    settings.FGNvngxReplacement,
-    FG_NVNGX_REPLACEMENT_OPTIONS,
-    "HelixSR-FG"
-  );
-  const latencyPacingVal = normalizeChoice(settings.LatencyPacing, ON_OFF_OPTIONS, "on");
-  const sceneChangeVal = normalizeChoice(settings.SceneChange, ON_OFF_OPTIONS, "on");
-  const spoofingDxgiVal = normalizeChoice(settings.SpoofingDxgi, SPOOF_OPTIONS, "auto");
-  const spoofingVulkanVal = normalizeChoice(settings.SpoofingVulkan, SPOOF_OPTIONS, "auto");
-  const networkResVal = normalizeChoice(
-    settings.NetworkResolution,
-    NETWORK_RESOLUTION_OPTIONS,
-    "full"
-  );
-  const sharpenerVal = normalizeChoice(settings.Sharpener, SHARPENER_OPTIONS, "off");
+  const disableOverlays = currentSettings.DisableOverlays?.trim().toLowerCase() === "false";
 
   if (way === "fsr") {
     return (
       <PanelSection title="HelixSR FSR 3.1 Drop-in Settings">
-        <PanelSectionRow>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              padding: "4px 0 8px",
-            }}
-          >
-            <span
+        {fsrUpscaler === "HLX FSR 4" && !hasHelixsrIni ? (
+          <PanelSectionRow>
+            <div
               style={{
-                padding: "3px 8px",
-                borderRadius: "10px",
-                fontSize: "11px",
-                fontWeight: 600,
-                backgroundColor: "rgba(255, 255, 255, 0.08)",
-                border: "1px solid rgba(255, 255, 255, 0.16)",
-                color: "#cfd4d8",
+                ...NOTICE_BOX_BASE_STYLE,
+                backgroundColor: "rgba(26, 159, 255, 0.15)",
+                border: "1px solid rgba(124, 199, 255, 0.4)",
+                color: "#82c8ff",
               }}
             >
-              Saved to helixsr.ini (Applies on Launch)
-            </span>
-          </div>
-        </PanelSectionRow>
+              HLX FSR 4 Drop-in Active — select AMD FSR 3 in-game (weights are embedded; no external
+              INI required)
+            </div>
+          </PanelSectionRow>
+        ) : (
+          hasHelixsrIni && (
+            <>
+              <PanelSectionRow>
+                <ButtonItem
+                  layout="below"
+                  disabled={loading || pendingCount === 0}
+                  onClick={() => void handleApplyDraft()}
+                >
+                  {pendingCount === 0
+                    ? "No Pending Changes"
+                    : `Save ${pendingCount} Change(s) to INI`}
+                </ButtonItem>
+              </PanelSectionRow>
+              {pendingCount > 0 && (
+                <PanelSectionRow>
+                  <ButtonItem layout="below" disabled={loading} onClick={handleDiscardDraft}>
+                    Discard Changes
+                  </ButtonItem>
+                </PanelSectionRow>
+              )}
+              <PanelSectionRow>
+                <div style={{ padding: "4px 0 8px", maxWidth: "100%", boxSizing: "border-box" }}>
+                  <span
+                    style={{
+                      display: "inline-block",
+                      maxWidth: "100%",
+                      boxSizing: "border-box",
+                      padding: "3px 8px",
+                      borderRadius: "10px",
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      backgroundColor: "rgba(255, 255, 255, 0.08)",
+                      border: "1px solid rgba(255, 255, 255, 0.16)",
+                      color: "#cfd4d8",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    Saved to helixsr.ini (Applies on Launch)
+                  </span>
+                </div>
+              </PanelSectionRow>
 
-        <PanelSectionRow>
-          <DropdownItem
-            label="Int8 Acceleration"
-            rgOptions={INT8_OPTIONS}
-            selectedOption={int8Val}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ Int8: String(opt.data) })}
-          />
-        </PanelSectionRow>
+              <PanelSectionRow>
+                <DropdownItem
+                  key={`sharpener-${dropdownSyncEpoch}`}
+                  label="Sharpener"
+                  rgOptions={SHARPENER_OPTIONS}
+                  selectedOption={sharpenerVal}
+                  disabled={loading}
+                  onMenuOpened={markDropdownOpen}
+                  onChange={(opt) => {
+                    markDropdownClosed();
+                    stageUpdates({ Sharpener: String(opt.data) });
+                  }}
+                />
+              </PanelSectionRow>
 
-        <PanelSectionRow>
-          <DropdownItem
-            label="Network Resolution"
-            rgOptions={NETWORK_RESOLUTION_OPTIONS}
-            selectedOption={networkResVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ NetworkResolution: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="DeepReuse"
-            rgOptions={DEEP_REUSE_OPTIONS.filter((o) => String(o.data) !== "auto")}
-            selectedOption={deepReuseVal === "auto" ? "exact" : deepReuseVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ DeepReuse: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Sharpener"
-            rgOptions={SHARPENER_OPTIONS}
-            selectedOption={sharpenerVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ Sharpener: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <SliderField
-            label="Sharpness"
-            value={sharpnessValue}
-            min={0}
-            max={1}
-            step={0.05}
-            showValue={true}
-            disabled={loading || sharpenerVal === "off"}
-            onChange={(val) => scheduleSliderUpdate("Sharpness", val.toFixed(2))}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="WaveSize"
-            rgOptions={WAVE_SIZE_OPTIONS}
-            selectedOption={waveSizeVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ WaveSize: String(opt.data) })}
-          />
-        </PanelSectionRow>
+              {sharpenerVal !== "off" && (
+                <PanelSectionRow>
+                  <SliderField
+                    label="Sharpness"
+                    value={sharpnessValue}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    showValue={true}
+                    disabled={loading}
+                    onChange={(val) => scheduleSliderUpdate("Sharpness", val.toFixed(2))}
+                  />
+                </PanelSectionRow>
+              )}
+            </>
+          )
+        )}
 
         {notice && (
           <PanelSectionRow>
             <div
               style={{
-                padding: "8px 10px",
-                borderRadius: "6px",
+                ...NOTICE_BOX_BASE_STYLE,
                 backgroundColor: notice.isError
                   ? "rgba(229, 57, 53, 0.16)"
                   : "rgba(76, 175, 80, 0.15)",
@@ -520,7 +709,6 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
                   notice.isError ? "rgba(229, 57, 53, 0.45)" : "rgba(76, 175, 80, 0.4)"
                 }`,
                 color: notice.isError ? "#ff8a80" : "#a5d6a7",
-                fontSize: "12px",
               }}
             >
               {notice.text}
@@ -533,6 +721,7 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
 
   const connected = Boolean(liveState.connected);
   const liveReady = connected && liveState.live_supported !== false;
+  const displayModel = formatFriendlyModel(liveState.active_model || liveState.backend);
 
   return (
     <>
@@ -545,14 +734,19 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
               gap: "6px",
               padding: "4px 0 8px",
               width: "100%",
+              maxWidth: "100%",
+              boxSizing: "border-box",
             }}
           >
             <span
               style={{
                 display: "inline-flex",
+                flexWrap: "wrap",
                 alignSelf: "flex-start",
                 alignItems: "center",
                 gap: "6px",
+                maxWidth: "100%",
+                boxSizing: "border-box",
                 padding: "3px 9px",
                 borderRadius: "10px",
                 fontSize: "11px",
@@ -570,6 +764,7 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
                       : "rgba(255, 255, 255, 0.16)"
                 }`,
                 color: liveReady ? "#81c784" : connected ? "#ffb74d" : "#cfd4d8",
+                overflowWrap: "anywhere",
               }}
             >
               <span>{connected ? "●" : "○"}</span>
@@ -582,11 +777,33 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
               </span>
             </span>
 
-            {(liveState.api || liveState.backend) && (
-              <div style={{ fontSize: "12px", color: "#9aa0a6" }}>
-                {liveState.api ? `API: ${liveState.api}` : ""}
-                {liveState.api && liveState.backend ? " · " : ""}
-                {liveState.backend ? `Backend: ${liveState.backend}` : ""}
+            {(liveState.api || displayModel) && (
+              <div
+                style={{
+                  fontSize: "12px",
+                  color: "#9aa0a6",
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
+                }}
+              >
+                {liveState.api ? `API: ${liveState.api.toUpperCase()}` : ""}
+                {liveState.api && displayModel ? " · " : ""}
+                {displayModel ? `Model: ${displayModel}` : ""}
+              </div>
+            )}
+
+            {liveReady && liveState.upscaler_active === false && (
+              <div
+                style={{
+                  ...NOTICE_BOX_BASE_STYLE,
+                  padding: "6px 8px",
+                  backgroundColor: "rgba(255, 183, 77, 0.14)",
+                  border: "1px solid rgba(255, 183, 77, 0.4)",
+                  color: "#ffcc80",
+                  fontSize: "11px",
+                }}
+              >
+                Enable DLSS, FSR, or XeSS in-game to activate upscaling.
               </div>
             )}
           </div>
@@ -610,119 +827,36 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
             {busyPreset === "deck_quality" ? "Applying..." : "Preset: Deck Quality"}
           </ButtonItem>
         </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Upscaling">
         <PanelSectionRow>
           <ButtonItem
             layout="below"
-            disabled={loading || busyPreset !== null}
-            onClick={() => void handleApplyPreset("smooth_fg")}
+            disabled={loading || pendingCount === 0}
+            onClick={() => void handleApplyDraft()}
           >
-            {busyPreset === "smooth_fg" ? "Applying..." : "Preset: Smooth FG"}
+            {pendingCount === 0
+              ? "No Pending Changes"
+              : liveReady
+                ? `Apply ${pendingCount} Change(s) Live`
+                : `Apply ${pendingCount} Change(s)`}
           </ButtonItem>
         </PanelSectionRow>
 
-        {notice && (
-          <PanelSectionRow>
-            <div
-              style={{
-                padding: "8px 10px",
-                borderRadius: "6px",
-                backgroundColor: notice.isError
-                  ? "rgba(229, 57, 53, 0.16)"
-                  : "rgba(76, 175, 80, 0.15)",
-                border: `1px solid ${
-                  notice.isError ? "rgba(229, 57, 53, 0.45)" : "rgba(76, 175, 80, 0.4)"
-                }`,
-                color: notice.isError ? "#ff8a80" : "#a5d6a7",
-                fontSize: "12px",
-              }}
-            >
-              {notice.text}
-            </div>
-          </PanelSectionRow>
-        )}
-      </PanelSection>
-
-      <PanelSection title="Live Controls">
-        <PanelSectionRow>
-          <div style={{ fontSize: "11px", color: "#81c784", paddingBottom: "4px" }}>
-            Apply Immediately In-Game
-          </div>
-        </PanelSectionRow>
-
         <PanelSectionRow>
           <DropdownItem
-            label={activeUpscalerKey ? `Upscaler (${liveState.api})` : "Upscaler"}
-            rgOptions={UPSCALER_OPTIONS}
-            selectedOption={selectedUpscaler}
-            disabled={loading}
-            onChange={handleUpscalerChange}
-          />
-        </PanelSectionRow>
-
-        {selectedUpscaler === "ffx" && (
-          <PanelSectionRow>
-            <DropdownItem
-              label="FFX Upscaler Index"
-              rgOptions={FFX_INDEX_OPTIONS}
-              selectedOption={ffxUpscalerIndex}
-              disabled={loading}
-              onChange={(opt) => void commitUpdates({ FfxUpscalerIndex: String(opt.data) })}
-            />
-          </PanelSectionRow>
-        )}
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Frame Generation (FGEnabled)"
-            checked={fgEnabled}
-            disabled={loading}
-            onChange={(checked) =>
-              void commitUpdates({ FGEnabled: formatBoolSetting(checked, settings.FGEnabled) })
+            key={`model-${activeUpscalerKey ?? "any"}-${presetKAvailable ? "k" : "e"}-${dropdownSyncEpoch}`}
+            label={
+              activeUpscalerKey && liveState.api
+                ? `Upscaler Model (${liveState.api.toUpperCase()})`
+                : "Upscaler Model"
             }
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="FG Interpolation Count"
-            rgOptions={FG_INTERP_OPTIONS}
-            selectedOption={fgInterpCount}
+            rgOptions={modelOptions}
+            selectedOption={selectedModel}
             disabled={loading}
-            onChange={(opt) =>
-              void commitUpdates({ FGDLSSGOverrideInterpolationCount: String(opt.data) })
-            }
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Force Dynamic Multi-FG"
-            checked={forceDmfg}
-            disabled={loading}
-            onChange={(checked) =>
-              void commitUpdates({
-                FGDLSSGOverrideForceDMFG: formatBoolSetting(
-                  checked,
-                  settings.FGDLSSGOverrideForceDMFG
-                ),
-              })
-            }
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <SliderField
-            label="DMFG Target FPS"
-            value={dmfgTargetFps}
-            min={30}
-            max={120}
-            step={1}
-            showValue={true}
-            valueSuffix=" FPS"
-            disabled={loading}
-            onChange={(val) =>
-              scheduleSliderUpdate("FGDLSSGFramerateTargetDMFG", String(Math.round(val)))
-            }
+            onMenuOpened={markDropdownOpen}
+            onChange={handleModelChange}
           />
         </PanelSectionRow>
 
@@ -732,166 +866,77 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
             checked={overrideSharpness}
             disabled={loading}
             onChange={(checked) =>
-              void commitUpdates({
-                OverrideSharpness: formatBoolSetting(checked, settings.OverrideSharpness),
+              stageUpdates({
+                OverrideSharpness: formatBoolSetting(checked, currentSettings.OverrideSharpness),
               })
             }
           />
         </PanelSectionRow>
 
-        <PanelSectionRow>
-          <SliderField
-            label="Sharpness"
-            value={sharpnessValue}
-            min={0}
-            max={1}
-            step={0.05}
-            showValue={true}
-            disabled={loading || !overrideSharpness}
-            onChange={(val) => scheduleSliderUpdate("Sharpness", val.toFixed(2))}
-          />
-        </PanelSectionRow>
+        {overrideSharpness && (
+          <PanelSectionRow>
+            <SliderField
+              label="Sharpness"
+              value={sharpnessValue}
+              min={0}
+              max={1}
+              step={0.05}
+              showValue={true}
+              disabled={loading}
+              onChange={(val) => scheduleSliderUpdate("Sharpness", val.toFixed(2))}
+            />
+          </PanelSectionRow>
+        )}
 
+        {pendingCount > 0 && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={loading} onClick={handleDiscardDraft}>
+              Discard Changes
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+
+      <PanelSection title="Overlay & Input">
         <PanelSectionRow>
           <ToggleField
-            label="Pause FG In Menu"
-            checked={pauseFgInMenu}
+            label="Steam Input Fix"
+            description="Fixes stuck controls (restart)"
+            checked={disableOverlays}
             disabled={loading}
             onChange={(checked) =>
-              void commitUpdates({
-                PauseFGInMenu: formatBoolSetting(checked, settings.PauseFGInMenu),
-              })
+              stageUpdates({ DisableOverlays: checked ? "false" : "auto" })
             }
           />
         </PanelSectionRow>
 
         <PanelSectionRow>
           <ButtonItem layout="below" disabled={togglingOverlay} onClick={handleToggleOverlay}>
-            {togglingOverlay ? "Toggling Overlay..." : "Toggle In-Game Scaler Menu (Insert)"}
+            {togglingOverlay ? "Toggling Overlay..." : "Toggle In-Game Menu (Insert)"}
           </ButtonItem>
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Engine & Spoofing">
-        <PanelSectionRow>
-          <div style={{ paddingBottom: "4px" }}>
-            <span
+      {notice && (
+        <PanelSection title="Notice">
+          <PanelSectionRow>
+            <div
               style={{
-                display: "inline-block",
-                padding: "2px 8px",
-                borderRadius: "10px",
-                fontSize: "11px",
-                fontWeight: 600,
-                backgroundColor: "rgba(255, 167, 38, 0.16)",
-                border: "1px solid rgba(255, 167, 38, 0.45)",
-                color: "#ffcc80",
+                ...NOTICE_BOX_BASE_STYLE,
+                backgroundColor: notice.isError
+                  ? "rgba(229, 57, 53, 0.16)"
+                  : "rgba(76, 175, 80, 0.15)",
+                border: `1px solid ${
+                  notice.isError ? "rgba(229, 57, 53, 0.45)" : "rgba(76, 175, 80, 0.4)"
+                }`,
+                color: notice.isError ? "#ff8a80" : "#a5d6a7",
               }}
             >
-              Restart game to apply
-            </span>
-          </div>
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Int8"
-            rgOptions={INT8_OPTIONS}
-            selectedOption={int8Val}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ Int8: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="DeepReuse"
-            rgOptions={DEEP_REUSE_OPTIONS}
-            selectedOption={deepReuseVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ DeepReuse: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="WaveSize"
-            rgOptions={WAVE_SIZE_OPTIONS}
-            selectedOption={waveSizeVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ WaveSize: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="QuickFlow"
-            rgOptions={QUICK_FLOW_OPTIONS}
-            selectedOption={quickFlowVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ QuickFlow: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="FG Input"
-            rgOptions={FG_INPUT_OPTIONS}
-            selectedOption={fgInputVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ FGInput: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="FG NVNGX Replacement"
-            rgOptions={FG_NVNGX_REPLACEMENT_OPTIONS}
-            selectedOption={fgNvngxVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ FGNvngxReplacement: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Latency Pacing"
-            rgOptions={ON_OFF_OPTIONS}
-            selectedOption={latencyPacingVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ LatencyPacing: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Scene Change"
-            rgOptions={ON_OFF_OPTIONS}
-            selectedOption={sceneChangeVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ SceneChange: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Spoofing DXGI"
-            rgOptions={SPOOF_OPTIONS}
-            selectedOption={spoofingDxgiVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ SpoofingDxgi: String(opt.data) })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Spoofing Vulkan"
-            rgOptions={SPOOF_OPTIONS}
-            selectedOption={spoofingVulkanVal}
-            disabled={loading}
-            onChange={(opt) => void commitUpdates({ SpoofingVulkan: String(opt.data) })}
-          />
-        </PanelSectionRow>
-      </PanelSection>
+              {notice.text}
+            </div>
+          </PanelSectionRow>
+        </PanelSection>
+      )}
     </>
   );
 }

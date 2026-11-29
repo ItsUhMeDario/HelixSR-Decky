@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-28
+
+### Added
+- **RE Engine REFramework Support:** Added verified PE32+ x86-64 `dinput8.dll` downloader, GitHub release integration, SHA-256 archive and file validation (`verify_pe_x64_dll`), and safe installation/removal (`install_reframework`, `remove_reframework`) via QAM and Python backend RPCs.
+- **Dual-Callsite ASI Hook & OptiScaler/plugins/ Deployment:** Updated `HelixSRDeckyBridge.asi` to target dual `RenderMenu` callsites (`0x44726d` + `0x448971`), deployed ASI under `OptiScaler/plugins/` with automatic cleanup of legacy paths, and implemented buffered `Apply Changes` QAM settings UI.
+- **RDR2, DX11 & Compatibility Profiles:** Added automatic `preferred_proxy_dll` default (`winmm.dll`) for Red Dead Redemption 2, DX11 upscaler profile pinning (`Dx11Upscaler=ffx_12`, `FGInput=nofg`), and PE x64 import detection boosting.
+- **Launch Option & IPC Hardening:** Expanded Steam launch option parsing and repair (`extraEnvVars`, `SteamDeck=0`, DLL override syntax normalization), plus reliable live ACK polling (`wait_for_live_ack`).
+
+### Changed
+- **Upscaling-Focused QAM UI:** Streamlined QAM controls by removing Frame Generation game toggles, the `Smooth FG` preset, the `Show FPS Overlay` toggle, and the `Configure Steam Input` button.
+- **Opt-In Frame Generation Builds:** Defaulted HelixSR Core builds to skip Frame Generation (`--no-fg`) with an opt-in `Build Frame Generation` toggle, and defaulted per-game patching to `fg_on=False`.
+
+### Fixed
+- **Live In-Game Model Switching:** Fixed `OptiScaler.dll` v2.3.1 `State::api` (`0x640`) and `scChanged` (`0x43b`) offsets in `HelixSRDeckyBridge.asi`, and verified live ACK confirmation in `update_game_settings`.
+- **QAM Dropdown Behavior:** Fixed the upscaler model dropdown menu reopening on selection by keying on `dropdownSyncEpoch` and pausing live polling while a dropdown is open.
+- **Steam Inspection & Process Checks:** Fixed PE32+ x64 Import Table parsing (offset `120` + bounded file seeking for `d3d12.dll`), `is_game_running_or_updating` (`steamapps/` ACF path + exact null-delimited `/proc` `SteamAppId` matching), `GAME_COMPAT_PROFILES` key lookup (`note`/`launch_env`, restoring RDR2 `SteamDeck=0`), and live recomputation of `unmanaged_proxy_warning` / `fsr_install_upscaler` on cached inspection.
+
 ## [0.1.0] - 2026-11-27
 
 ### Added

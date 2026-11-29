@@ -56,7 +56,7 @@ function makeGame(appId, name, overrides = {}) {
 resetGameSelectionStoreForTests();
 const games = [
   makeGame(100, "First Game"),
-  makeGame(200, "Second Game"),
+  makeGame(200, "Red Dead Redemption 2", { preferred_proxy_dll: "winmm.dll" }),
   makeGame(0x80001234, "Non-Steam Shortcut"),
 ];
 setCachedGamesList(games);
@@ -67,6 +67,13 @@ assert.equal(initialTarget.app_id, 100);
 const manual = recordManualGameSelection(200);
 assert.equal(manual.optimisticGame?.app_id, 200);
 assert.equal(getGameSelectionState().selectedAppId, 200);
+
+// Test preferred_proxy_dll for RDR2 when not yet installed ("winmm.dll" default)
+const rdr2Game = games.find((g) => g.app_id === 200);
+assert.equal(resolveProxyDllForGame(rdr2Game), "winmm.dll");
+
+recordProxyDllChoice(200, "winmm.dll");
+assert.equal(resolveProxyDllForGame(rdr2Game), "winmm.dll");
 
 const afterRemount = resolveTargetGame({ games, persistedAppId: null, runningAppId: null });
 assert.equal(afterRemount.app_id, 200);

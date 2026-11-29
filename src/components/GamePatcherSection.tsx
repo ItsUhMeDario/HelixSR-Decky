@@ -8,7 +8,7 @@ import {
   Router,
   type SingleDropdownOption,
 } from "@decky/ui";
-import { applyGameMethod, inspectGame, listSteamGames, setSelectedGame } from "../api";
+import { applyGameMethod, inspectGame, installReframework, listSteamGames, removeReframework, setSelectedGame } from "../api";
 import type { ProxyDllName, SteamGameInfo } from "../types";
 import {
   commitInspectedGame,
@@ -24,7 +24,10 @@ import {
 } from "../utils/gameSelection";
 import {
   copyTextToClipboard,
+  hasDllOverride,
+  hasUnsafeShellSyntax,
   mergeWineDllOverrides,
+  readLiveSteamLaunchOptions,
   removeWineDllOverrides,
   setSteamLaunchOptions,
 } from "../utils/launchOptions";
@@ -203,9 +206,7 @@ export function GamePatcherSection({
           });
         }
       } finally {
-        if (showSpinner) {
-          setLoadingList(false);
-        }
+        setLoadingList(false);
       }
     },
     [updateActiveGame]
@@ -322,16 +323,95 @@ export function GamePatcherSection({
     }
   };
 
-  const handleApplyMethod = async (way: "s" | "f" | "r") => {
+  const handleInstallReframework = async () => {
     if (!activeGame) {
+      return;
+    }
+    setNotice(null);
+    setBusyAction("reframework");
+    try {
+      const res = await installReframework(activeGame.exe_dir, activeGame.app_id);
+      if (!res.ok) {
+        setNotice({ text: res.error || "Failed to install REFramework.", isError: true });
+        return;
+      }
+      await refreshCurrentGame(activeGame.app_id, activeGame.exe_dir);
+      setNotice({ text: res.message || "REFramework installed successfully." });
+    } catch (err) {
+      setNotice({
+        text: err instanceof Error ? err.message : "Failed to install REFramework.",
+        isError: true,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemoveReframework = async () => {
+    if (!activeGame) {
+      return;
+    }
+    setNotice(null);
+    setBusyAction("reframework");
+    try {
+      const res = await removeReframework(activeGame.exe_dir, activeGame.app_id);
+      if (!res.ok) {
+        setNotice({ text: res.error || "Failed to remove REFramework.", isError: true });
+        return;
+      }
+      await refreshCurrentGame(activeGame.app_id, activeGame.exe_dir);
+      setNotice({ text: res.message || "REFramework removed successfully." });
+    } catch (err) {
+      setNotice({
+        text: err instanceof Error ? err.message : "Failed to remove REFramework.",
+        isError: true,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAddDinputOverride = async () => {
+    if (!activeGame) {
+      return;
+    }
+    const liveOpts = await readLiveSteamLaunchOptions(
+      activeGame.app_id,
+      activeGame.launch_options ?? ""
+    );
+    const merged = mergeWineDllOverrides(liveOpts, "dinput8.dll");
+    const ok = await setSteamLaunchOptions(activeGame.app_id, merged);
+    if (ok) {
+      await refreshCurrentGame(activeGame.app_id, activeGame.exe_dir);
+      setNotice({ text: "Added dinput8=n,b override to launch options." });
+    } else {
+      setNotice({ text: "Failed to update launch options with dinput8 override.", isError: true });
+    }
+  };
+
+  const handleApplyMethod = async (way: "s" | "f" | "r") => {
+    if (!activeGame || activeGame.unsupported_reason) {
       return;
     }
     setNotice(null);
     setBusyAction(way);
 
     try {
+      const liveOpts = await readLiveSteamLaunchOptions(
+        activeGame.app_id,
+        activeGame.launch_options ?? ""
+      );
+      if (hasUnsafeShellSyntax(liveOpts)) {
+        setNotice({
+          text: "Unsafe shell syntax detected in launch options. Auto-overwrite skipped; please use Copy Launch Options.",
+          isError: true,
+        });
+        setBusyAction(null);
+        return;
+      }
+
       const selectedProxy = way === "s" ? proxyDll : undefined;
-      const fgOn = way === "s" ? true : undefined;
+      const fgOn = way === "s" ? false : undefined;
       const res = await applyGameMethod(
         activeGame.app_id,
         activeGame.exe_dir,
@@ -345,11 +425,12 @@ export function GamePatcherSection({
         return;
       }
 
-      let updatedLaunchOptions = activeGame.launch_options ?? "";
+      let updatedLaunchOptions = liveOpts;
       let launchOptsUpdated = false;
+      const requiredEnv = activeGame.required_launch_env ?? [];
 
       if (way === "s") {
-        const merged = mergeWineDllOverrides(updatedLaunchOptions, proxyDll);
+        const merged = mergeWineDllOverrides(updatedLaunchOptions, proxyDll, requiredEnv);
         if (merged !== updatedLaunchOptions) {
           launchOptsUpdated = await setSteamLaunchOptions(activeGame.app_id, merged);
           if (launchOptsUpdated) {
@@ -358,7 +439,7 @@ export function GamePatcherSection({
         }
       } else if (way === "r") {
         const dllToRemove = activeGame.proxy_dll || proxyDll || "dxgi.dll";
-        const cleaned = removeWineDllOverrides(updatedLaunchOptions, dllToRemove);
+        const cleaned = removeWineDllOverrides(updatedLaunchOptions, dllToRemove, requiredEnv);
         if (cleaned !== updatedLaunchOptions) {
           launchOptsUpdated = await setSteamLaunchOptions(activeGame.app_id, cleaned);
           if (launchOptsUpdated) {
@@ -461,7 +542,8 @@ export function GamePatcherSection({
     }
     return mergeWineDllOverrides(
       activeGame.launch_options ?? "",
-      activeGame.proxy_dll || proxyDll || "dxgi.dll"
+      activeGame.proxy_dll || proxyDll || "dxgi.dll",
+      activeGame.required_launch_env ?? []
     );
   }, [activeGame, proxyDll]);
 
@@ -494,6 +576,171 @@ export function GamePatcherSection({
 
       {activeGame && (
         <>
+          {activeGame.unsupported_reason && (
+            <PanelSectionRow>
+              <div
+                style={{
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  backgroundColor: "rgba(229, 57, 53, 0.16)",
+                  border: "1px solid rgba(229, 57, 53, 0.45)",
+                  color: "#ff8a80",
+                  fontSize: "12px",
+                  lineHeight: 1.4,
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
+                }}
+              >
+                <strong>Unsupported Game</strong>
+                <div>{activeGame.unsupported_reason}</div>
+              </div>
+            </PanelSectionRow>
+          )}
+
+          {activeGame.compat_note && (
+            <PanelSectionRow>
+              <div
+                style={{
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  backgroundColor: "rgba(26, 159, 255, 0.15)",
+                  border: "1px solid rgba(124, 199, 255, 0.4)",
+                  color: "#82c8ff",
+                  fontSize: "12px",
+                  lineHeight: 1.4,
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
+                }}
+              >
+                <strong>Compatibility Note</strong>
+                <div>{activeGame.compat_note}</div>
+              </div>
+            </PanelSectionRow>
+          )}
+
+          {activeGame.unmanaged_proxy_warning && (
+            <PanelSectionRow>
+              <div
+                style={{
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                  padding: "8px 10px",
+                  borderRadius: "6px",
+                  backgroundColor: "rgba(255, 167, 38, 0.16)",
+                  border: "1px solid rgba(255, 167, 38, 0.5)",
+                  color: "#ffcc80",
+                  fontSize: "12px",
+                  lineHeight: 1.4,
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
+                }}
+              >
+                <strong>Proxy Warning</strong>
+                <div>{activeGame.unmanaged_proxy_warning}</div>
+              </div>
+            </PanelSectionRow>
+          )}
+
+          {activeGame.is_re_engine && (
+            <PanelSectionRow>
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "8px",
+                  padding: "6px 0",
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "6px",
+                    minWidth: 0,
+                  }}
+                >
+                  <span style={{ fontSize: "12px", color: "#9aa0a6" }}>REFramework (RE Engine)</span>
+                  <span
+                    style={{
+                      padding: "2px 8px",
+                      borderRadius: "10px",
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      maxWidth: "100%",
+                      boxSizing: "border-box",
+                      backgroundColor: activeGame.reframework?.present
+                        ? "rgba(76, 175, 80, 0.2)"
+                        : "rgba(255, 255, 255, 0.08)",
+                      border: `1px solid ${
+                        activeGame.reframework?.present
+                          ? "rgba(129, 199, 132, 0.5)"
+                          : "rgba(255, 255, 255, 0.16)"
+                      }`,
+                      color: activeGame.reframework?.present ? "#81c784" : "#b8bcbf",
+                    }}
+                  >
+                    {activeGame.reframework?.state === "installed"
+                      ? "Installed"
+                      : activeGame.reframework?.state === "external"
+                        ? "External dinput8.dll Kept"
+                        : activeGame.reframework?.state === "modified"
+                          ? "Modified"
+                          : "Not Installed"}
+                  </span>
+                </div>
+                {activeGame.reframework?.state !== "external" &&
+                activeGame.reframework?.state !== "modified" ? (
+                  <ButtonItem
+                    layout="below"
+                    disabled={isBusy || !coreInstalled}
+                    onClick={() =>
+                      void (activeGame.reframework?.present
+                        ? handleRemoveReframework()
+                        : handleInstallReframework())
+                    }
+                  >
+                    {activeGame.reframework?.present
+                      ? "Remove REFramework"
+                      : "Install REFramework (dinput8.dll)"}
+                  </ButtonItem>
+                ) : null}
+                {activeGame.reframework?.present &&
+                  !hasDllOverride(activeGame.launch_options ?? "", "dinput8.dll") && (
+                    <ButtonItem
+                      layout="below"
+                      disabled={isBusy}
+                      onClick={() => void handleAddDinputOverride()}
+                    >
+                      Add dinput8=n,b Override
+                    </ButtonItem>
+                  )}
+                <div
+                  style={{
+                    fontSize: "11px",
+                    color: "#9aa0a6",
+                    lineHeight: 1.3,
+                    overflowWrap: "anywhere",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  REFramework and Scaler both use Insert by default; rebind REFramework&apos;s Menu Key to
+                  Home if mapping L4 = Insert.
+                </div>
+              </div>
+            </PanelSectionRow>
+          )}
           <PanelSectionRow>
             <div
               style={{
@@ -502,14 +749,18 @@ export function GamePatcherSection({
                 gap: "8px",
                 padding: "4px 0 8px",
                 width: "100%",
+                maxWidth: "100%",
+                boxSizing: "border-box",
               }}
             >
               <div
                 style={{
                   display: "flex",
+                  flexWrap: "wrap",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  gap: "8px",
+                  gap: "6px",
+                  minWidth: 0,
                 }}
               >
                 <span style={{ fontSize: "12px", color: "#9aa0a6" }}>Status</span>
@@ -519,6 +770,9 @@ export function GamePatcherSection({
                     borderRadius: "10px",
                     fontSize: "11px",
                     fontWeight: 600,
+                    maxWidth: "100%",
+                    boxSizing: "border-box",
+                    overflowWrap: "anywhere",
                     backgroundColor: statusBadge.bg,
                     border: `1px solid ${statusBadge.border}`,
                     color: statusBadge.color,
@@ -541,6 +795,9 @@ export function GamePatcherSection({
             <PanelSectionRow>
               <div
                 style={{
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
                   padding: "8px 10px",
                   borderRadius: "6px",
                   backgroundColor: "rgba(255, 167, 38, 0.16)",
@@ -548,6 +805,8 @@ export function GamePatcherSection({
                   color: "#ffcc80",
                   fontSize: "12px",
                   lineHeight: 1.4,
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
                 }}
               >
                 <strong>Anti-Cheat Detected</strong>
@@ -574,7 +833,7 @@ export function GamePatcherSection({
           <PanelSectionRow>
             <DropdownItem
               label="Proxy DLL"
-              description="Used by HelixSR Scaler (Method s)"
+              description="Used by HelixSR Scaler"
               rgOptions={PROXY_DLL_OPTIONS}
               selectedOption={proxyDll}
               disabled={isBusy}
@@ -592,12 +851,18 @@ export function GamePatcherSection({
             <PanelSectionRow>
               <div
                 style={{
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
                   padding: "8px 10px",
                   borderRadius: "6px",
                   backgroundColor: "rgba(255, 167, 38, 0.14)",
                   border: "1px solid rgba(255, 167, 38, 0.4)",
                   color: "#ffcc80",
                   fontSize: "12px",
+                  lineHeight: 1.35,
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
                 }}
               >
                 HelixSR Core is not installed yet. Switch to the HelixSR Core tab to install first.
@@ -608,10 +873,10 @@ export function GamePatcherSection({
           <PanelSectionRow>
             <ButtonItem
               layout="below"
-              disabled={isBusy || !coreInstalled}
+              disabled={isBusy || !coreInstalled || Boolean(activeGame?.unsupported_reason)}
               onClick={() => handleApplyMethod("s")}
             >
-              {busyAction === "s" ? "Applying HelixSR Scaler..." : "Apply HelixSR Scaler (s)"}
+              {busyAction === "s" ? "Applying HelixSR Scaler..." : "Apply HelixSR Scaler"}
             </ButtonItem>
           </PanelSectionRow>
 
@@ -623,10 +888,10 @@ export function GamePatcherSection({
                   ? `Targets: ${activeGame.fsr31_targets.length} FSR 3.1 DLL(s) detected`
                   : "No amd_fidelityfx_*.dll found in this folder"
               }
-              disabled={isBusy || !coreInstalled || !fsr31Available}
+              disabled={isBusy || !coreInstalled || !fsr31Available || Boolean(activeGame?.unsupported_reason)}
               onClick={() => handleApplyMethod("f")}
             >
-              {busyAction === "f" ? "Applying FSR 3.1 Drop-in..." : "Apply FSR 3.1 Drop-in (f)"}
+              {busyAction === "f" ? "Applying FSR 3.1 Drop-in..." : "Apply FSR 3.1 Drop-in"}
             </ButtonItem>
           </PanelSectionRow>
 
@@ -637,21 +902,50 @@ export function GamePatcherSection({
                 disabled={isBusy}
                 onClick={() => handleApplyMethod("r")}
               >
-                {busyAction === "r" ? "Removing HelixSR..." : "Remove HelixSR (r)"}
+                {busyAction === "r" ? "Removing HelixSR..." : "Remove HelixSR"}
               </ButtonItem>
             </PanelSectionRow>
           )}
 
           {expectedLaunchOptions && (
             <PanelSectionRow>
-              <ButtonItem
-                layout="below"
-                description={expectedLaunchOptions}
-                disabled={isBusy}
-                onClick={handleCopyLaunchOptions}
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                }}
               >
-                Copy Launch Options
-              </ButtonItem>
+                <ButtonItem
+                  layout="below"
+                  disabled={isBusy}
+                  onClick={handleCopyLaunchOptions}
+                >
+                  Copy Launch Options
+                </ButtonItem>
+                <div
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: "6px",
+                    backgroundColor: "rgba(255, 255, 255, 0.05)",
+                    border: "1px solid rgba(255, 255, 255, 0.12)",
+                    color: "#b8bcbf",
+                    fontFamily: "monospace",
+                    fontSize: "11px",
+                    lineHeight: 1.35,
+                    width: "100%",
+                    maxWidth: "100%",
+                    boxSizing: "border-box",
+                    overflowWrap: "anywhere",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {expectedLaunchOptions}
+                </div>
+              </div>
             </PanelSectionRow>
           )}
         </>
@@ -679,6 +973,9 @@ export function GamePatcherSection({
         <PanelSectionRow>
           <div
             style={{
+              width: "100%",
+              maxWidth: "100%",
+              boxSizing: "border-box",
               padding: "8px 10px",
               borderRadius: "6px",
               backgroundColor: notice.isError
@@ -689,6 +986,9 @@ export function GamePatcherSection({
               }`,
               color: notice.isError ? "#ff8a80" : "#a5d6a7",
               fontSize: "12px",
+              lineHeight: 1.35,
+              overflowWrap: "anywhere",
+              wordBreak: "break-word",
             }}
           >
             {notice.text}

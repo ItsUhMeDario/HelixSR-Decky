@@ -1,4 +1,15 @@
 /**
+  * REFramework installation status for RE Engine games.
+  */
+ export interface ReframeworkStatus {
+   state: "absent" | "installed" | "external" | "modified";
+   present: boolean;
+   managed: boolean;
+   tag?: string | null;
+   dll_path?: string | null;
+ }
+
+/**
  * Core installation and build readiness flags reported by the backend.
  */
 export interface CoreReadyFlags {
@@ -108,6 +119,15 @@ export interface SteamGameInfo {
   anti_cheat: string[];
   anti_cheat_warning?: string | null;
   fg_on?: boolean;
+  is_re_engine?: boolean;
+  reframework?: ReframeworkStatus;
+  compat_note?: string | null;
+  preferred_proxy_dll?: string | null;
+  required_launch_env?: string[];
+  dx11_scaler_bridge?: boolean;
+  unsupported_reason?: string | null;
+  unmanaged_proxy_warning?: string | null;
+  fsr_install_upscaler?: string | null;
 }
 
 /**
@@ -144,9 +164,11 @@ export interface UpdateAllResult {
 export interface LiveState {
   connected: boolean;
   live_supported?: boolean;
+  upscaler_active?: boolean;
   api?: string | null;
   backend?: string | null;
   active_backend?: string | null;
+  active_model?: string | null;
   fg_active?: boolean;
   overlay_visible?: boolean;
   last_seq?: number;
@@ -164,6 +186,12 @@ export interface GameSettingsResponse {
   settings: Record<string, string>;
   live_state: LiveState;
   ini_path?: string;
+  live_applied?: boolean;
+  live_sent?: boolean;
+  restart_required_changed?: boolean;
+  fsr_upscaler?: string | null;
+  has_helixsr_ini?: boolean;
+  preset_k_available?: boolean;
   error?: string;
 }
 
@@ -190,4 +218,4 @@ export interface BuildProgressEvent {
 /**
  * One-click preset identifiers supported by `apply_preset`.
  */
-export type PresetId = "deck_balanced" | "deck_quality" | "smooth_fg";
+export type PresetId = "deck_balanced" | "deck_quality";

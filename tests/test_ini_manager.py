@@ -66,7 +66,7 @@ class TestScalerSettings(unittest.TestCase):
             exe_dir = Path(tmp)
             opti_path = exe_dir / "OptiScaler.ini"
             opti_path.write_text(
-                "[Upscalers]\nDx12Upscaler=auto\n[Sharpness]\nSharpness=0.25\n[HelixSR]\nInt8=auto\nDeepReuse=auto\n",
+                "[Upscalers]\nDx12Upscaler=auto\n[FrameGen]\nFGInput=nvngxfg\nFGNvngxReplacement=HelixSR-FG\n[Sharpness]\nSharpness=0.25\n[HelixSR]\nInt8=auto\nDeepReuse=auto\n",
                 encoding="utf-8",
             )
 
@@ -179,6 +179,47 @@ class TestFsrDropinSettings(unittest.TestCase):
             self.assertEqual(doc.get("Sharpening", "Sharpener"), "rcas")
             self.assertEqual(doc.get("Sharpening", "Sharpness"), "0.55")
             self.assertEqual(doc.get("Compatibility", "WaveSize"), "64")
+
+
+class TestScalerSettingsSpecifics(unittest.TestCase):
+    """Tests for specific scaler settings, live model keys, FG defaults, and restart flags."""
+
+    def test_scaler_settings_specific_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exe_dir = Path(tmp)
+            opti_path = exe_dir / "OptiScaler.ini"
+            opti_path.write_text(
+                "[Upscalers]\nDx12Upscaler=auto\n[DLSS]\nHelixSR=false\n[DLSSG]\nOverrideInterpolationCount=3\n[FrameGen]\nFGInput=auto\nFGNvngxReplacement=auto\n[Menu]\nShowFps=false\n",
+                encoding="utf-8",
+            )
+
+            # Custom upscaler names ("HLX FSR 4 Full") and DlssModel/HelixSRDlss are live-swappable
+            updated, live_changes, restart_changed = write_scaler_settings(
+                exe_dir,
+                {
+                    "FGEnabled": False,
+                    "ShowFps": True,
+                    "DisableOverlays": False,
+                    "Dx12Upscaler": "HLX FSR 4 Full",
+                    "DlssModel": "k",
+                    "HelixSRDlss": True,
+                },
+            )
+            self.assertTrue(restart_changed)
+            self.assertEqual(live_changes["Dx12Upscaler"], "HLX FSR 4 Full")
+            self.assertEqual(live_changes["DlssModel"], "k")
+            self.assertEqual(live_changes["HelixSRDlss"], "true")
+            self.assertEqual(updated["Dx12Upscaler"], "HLX FSR 4 Full")
+            self.assertEqual(updated["DlssModel"], "k")
+            self.assertEqual(updated["HelixSRDlss"], "true")
+            self.assertEqual(updated["ShowFps"], "true")
+            self.assertEqual(updated["FGDLSSGOverrideInterpolationCount"], "auto")
+
+            # Enabling FGEnabled automatically wires nvngxfg + HelixSR-FG when auto
+            updated_fg, live_fg, _ = write_scaler_settings(exe_dir, {"FGEnabled": True})
+            self.assertEqual(live_fg["FGEnabled"], "true")
+            self.assertEqual(updated_fg["FGInput"], "nvngxfg")
+            self.assertEqual(updated_fg["FGNvngxReplacement"], "HelixSR-FG")
 
 
 if __name__ == "__main__":

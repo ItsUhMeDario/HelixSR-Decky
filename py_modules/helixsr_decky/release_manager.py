@@ -19,12 +19,12 @@ from typing import Any, Callable
 from .constants import GITHUB_RELEASES_LATEST_URL
 from .ssl_utils import create_verified_ssl_context
 
-USER_AGENT = "HelixSR-Decky/0.1"
+USER_AGENT = "HelixSR-Decky/1.0"
 CACHE_TTL_SECONDS = 15 * 60
 CHUNK_SIZE = 64 * 1024
 DEFAULT_BUILD_OPTIONS: dict[str, bool] = {
     "build_preset_k": False,
-    "no_fg": False,
+    "no_fg": True,
     "vulkan": False,
     "rebuild": False,
 }

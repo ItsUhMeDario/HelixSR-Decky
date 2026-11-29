@@ -35,6 +35,17 @@ export interface CoreSetupViewProps {
   setNotice: (notice: { text: string; isError?: boolean } | null) => void;
 }
 
+function formatVersionLabel(ver?: string | null): string {
+  if (!ver) {
+    return "Not installed";
+  }
+  const trimmed = ver.trim();
+  if (!trimmed) {
+    return "Not installed";
+  }
+  return trimmed.startsWith("v") || trimmed.startsWith("V") ? trimmed : `v${trimmed}`;
+}
+
 function ReadyPill({ label, ready }: { label: string; ready: boolean }) {
   return (
     <span
@@ -199,14 +210,14 @@ export function CoreSetupView({
         <PanelSectionRow>
           <Field
             label="HelixSR"
-            description={status?.helixsr_version ? `v${status.helixsr_version}` : "Not installed"}
+            description={formatVersionLabel(status?.helixsr_version)}
             bottomSeparator="none"
           />
         </PanelSectionRow>
         <PanelSectionRow>
           <Field
             label="HelixSR-Scaler"
-            description={status?.scaler_version ? `v${status.scaler_version}` : "Not installed"}
+            description={formatVersionLabel(status?.scaler_version)}
             bottomSeparator="standard"
           />
         </PanelSectionRow>
@@ -222,7 +233,9 @@ export function CoreSetupView({
           >
             <ReadyPill label="HLX DLSS" ready={ready.hlx_dlss} />
             <ReadyPill label="HLX FSR 4" ready={ready.hlx_fsr4} />
-            <ReadyPill label="FrameGen" ready={ready.framegen} />
+            {(ready.framegen || !buildOptions.no_fg) && (
+              <ReadyPill label="FrameGen" ready={ready.framegen} />
+            )}
             <ReadyPill label="Preset K" ready={ready.preset_k} />
           </div>
         </PanelSectionRow>
@@ -231,6 +244,9 @@ export function CoreSetupView({
           <PanelSectionRow>
             <div
               style={{
+                width: "100%",
+                maxWidth: "100%",
+                boxSizing: "border-box",
                 padding: "8px 10px",
                 borderRadius: "6px",
                 backgroundColor: "rgba(26, 159, 255, 0.16)",
@@ -238,14 +254,16 @@ export function CoreSetupView({
                 color: "#9fd4ff",
                 fontSize: "12px",
                 lineHeight: 1.4,
+                overflowWrap: "anywhere",
+                wordBreak: "break-word",
               }}
             >
               <strong>Update Available</strong>
               {(latestHelix || latestScaler) && (
                 <div>
-                  {latestHelix ? `HelixSR: v${latestHelix}` : ""}
+                  {latestHelix ? `HelixSR: ${formatVersionLabel(latestHelix)}` : ""}
                   {latestHelix && latestScaler ? " · " : ""}
-                  {latestScaler ? `Scaler: v${latestScaler}` : ""}
+                  {latestScaler ? `Scaler: ${formatVersionLabel(latestScaler)}` : ""}
                 </div>
               )}
             </div>
@@ -256,6 +274,9 @@ export function CoreSetupView({
           <PanelSectionRow>
             <div
               style={{
+                width: "100%",
+                maxWidth: "100%",
+                boxSizing: "border-box",
                 padding: "8px 10px",
                 borderRadius: "6px",
                 backgroundColor: notice.isError
@@ -266,6 +287,9 @@ export function CoreSetupView({
                 }`,
                 color: notice.isError ? "#ff8a80" : "#a5d6a7",
                 fontSize: "12px",
+                lineHeight: 1.35,
+                overflowWrap: "anywhere",
+                wordBreak: "break-word",
               }}
             >
               {notice.text}
@@ -286,25 +310,16 @@ export function CoreSetupView({
         </PanelSectionRow>
         <PanelSectionRow>
           <ToggleField
-            label="Skip FrameGen (--no-fg)"
-            description="Saves ~400 MB disk space"
-            checked={buildOptions.no_fg}
+            label="Build Frame Generation"
+            description="Optional (~400 MB extra); off by default"
+            checked={!buildOptions.no_fg}
             disabled={isBuilding}
-            onChange={(val) => onChangeBuildOptions({ ...buildOptions, no_fg: val })}
+            onChange={(val) => onChangeBuildOptions({ ...buildOptions, no_fg: !val })}
           />
         </PanelSectionRow>
         <PanelSectionRow>
           <ToggleField
-            label="Build Vulkan Kernels (--vulkan)"
-            description="Compile Vulkan backend kernels"
-            checked={buildOptions.vulkan}
-            disabled={isBuilding}
-            onChange={(val) => onChangeBuildOptions({ ...buildOptions, vulkan: val })}
-          />
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ToggleField
-            label="Force Rebuild (--rebuild)"
+            label="Force Clean Rebuild"
             description="Recompile binaries from source"
             checked={buildOptions.rebuild}
             disabled={isBuilding}
@@ -363,6 +378,7 @@ export function CoreSetupView({
                     fontSize: "11px",
                     color: "#9aa0a6",
                     marginTop: "4px",
+                    overflowWrap: "anywhere",
                     wordBreak: "break-word",
                   }}
                 >

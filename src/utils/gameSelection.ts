@@ -122,7 +122,11 @@ export function resolveProxyDllForGame(game: SteamGameInfo | null): ProxyDllName
   if (remembered) {
     return remembered;
   }
-  return normalizeProxyDll(game.proxy_dll) ?? "dxgi.dll";
+  const preferred = normalizeProxyDll(game.preferred_proxy_dll);
+  if (game.installed_way !== "scaler" && preferred) {
+    return preferred;
+  }
+  return normalizeProxyDll(game.proxy_dll) || preferred || "dxgi.dll";
 }
 
 /**

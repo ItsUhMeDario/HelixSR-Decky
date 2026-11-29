@@ -31,7 +31,7 @@ assert.equal(normalizeDllStem("dxgi.dll"), "dxgi");
 assert.equal(normalizeDllStem("  WINMM.DLL "), "winmm");
 assert.equal(normalizeDllStem("version"), "version");
 
-// mergeWineDllOverrides edge cases
+// mergeWineDllOverrides edge cases & extraEnvVars (SteamDeck=0)
 assert.equal(
   mergeWineDllOverrides("", "dxgi.dll"),
   'WINEDLLOVERRIDES="dxgi=n,b" %command%',
@@ -67,7 +67,22 @@ assert.equal(
   'WINEDLLOVERRIDES="dxgi=n,b" %command%',
 );
 
-// removeWineDllOverrides edge cases
+assert.equal(
+  mergeWineDllOverrides("", "winmm.dll", ["SteamDeck=0"]),
+  'WINEDLLOVERRIDES="winmm=n,b" SteamDeck=0 %command%',
+);
+
+assert.equal(
+  mergeWineDllOverrides("SteamDeck=0 %command%", "winmm.dll"),
+  'SteamDeck=0 WINEDLLOVERRIDES="winmm=n,b" %command%',
+);
+
+assert.equal(
+  mergeWineDllOverrides('WINEDLLOVERRIDES="winmm=n,b SteamDeck=0" %command%', "winmm.dll"),
+  'WINEDLLOVERRIDES="winmm=n,b" %command%',
+);
+
+// removeWineDllOverrides edge cases & stripping =b / mode handling
 assert.equal(
   removeWineDllOverrides('WINEDLLOVERRIDES="dxgi=n,b" %command%', "dxgi.dll"),
   "",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 from pathlib import Path
@@ -25,6 +26,12 @@ from helixsr_decky.live_bridge import (  # noqa: E402
     read_live_state,
     send_live_update,
     send_toggle_overlay,
+    wait_for_live_ack,
+)
+from helixsr_decky.reframework import (  # noqa: E402
+    get_reframework_status,
+    install_reframework,
+    remove_reframework,
 )
 from helixsr_decky.release_manager import (  # noqa: E402
     ReleaseCancelledError,
@@ -32,6 +39,7 @@ from helixsr_decky.release_manager import (  # noqa: E402
 )
 from helixsr_decky.setup_runner import (  # noqa: E402
     apply_to_game,
+    ensure_asi_bridge_deployed,
     find_proton_runtime,
     get_build_status,
     load_manifests,
@@ -52,7 +60,7 @@ def _normalize_ver(version: str | None) -> str:
 
 
 def _adapt_game_info(
-    raw: dict[str, Any], manifests: dict[str, dict[str, Any]]
+    raw: dict[str, Any], manifests: dict[str, dict[str, Any]], settings_dir: Path | None = None
 ) -> dict[str, Any]:
     app_id = int(raw.get("app_id") or 0)
     exe_dir = str(raw.get("exe_dir") or "")
@@ -84,10 +92,12 @@ def _adapt_game_info(
         manifest.get("proxy_dll") if manifest and installed_way == "scaler" else None
     )
     fg_on = (
-        bool(manifest.get("fg_on", True))
+        bool(manifest.get("fg_on", False))
         if manifest and installed_way == "scaler"
         else None
     )
+
+    reframework_status = get_reframework_status(exe_dir or None, settings_dir)
 
     return {
         "app_id": app_id,
@@ -109,6 +119,15 @@ def _adapt_game_info(
         "installed_version": raw.get("installed_version"),
         "proxy_dll": proxy_dll,
         "fg_on": fg_on,
+        "is_re_engine": bool(raw.get("is_re_engine", False)),
+        "reframework": reframework_status,
+        "compat_note": raw.get("compat_note"),
+        "preferred_proxy_dll": raw.get("preferred_proxy_dll"),
+        "required_launch_env": list(raw.get("required_launch_env") or []),
+        "dx11_scaler_bridge": bool(raw.get("dx11_scaler_bridge", False)),
+        "unsupported_reason": raw.get("unsupported_reason"),
+        "unmanaged_proxy_warning": raw.get("unmanaged_proxy_warning"),
+        "fsr_install_upscaler": raw.get("fsr_install_upscaler"),
     }
 
 
@@ -176,31 +195,41 @@ class Plugin:
         try:
             self._ensure_initialized()
             active_dir = self.release_manager.get_active_release_dir()
-            proton_path = await asyncio.to_thread(find_proton_runtime)
+            try:
+                proton_path = await asyncio.wait_for(
+                    asyncio.to_thread(find_proton_runtime), timeout=5.0
+                )
+            except Exception:
+                proton_path = None
             manifests = load_manifests(self.settings_dir)
             cached_latest = self.release_manager.get_cached_latest_release()
 
             build_status: dict[str, Any] | None = None
             if active_dir is not None:
                 try:
-                    build_status = await asyncio.to_thread(
-                        get_build_status, active_dir, self.runtime_dir
+                    build_status = await asyncio.wait_for(
+                        asyncio.to_thread(get_build_status, active_dir, self.runtime_dir),
+                        timeout=12.0,
                     )
                 except Exception as exc:
                     decky.logger.warning("Failed to query HelixSR build status: %s", exc)
 
-            helixsr_version: str | None = None
-            scaler_version: str | None = None
-            if build_status is not None:
-                helixsr_version = build_status.get("installed_version")
-                scaler_version = build_status.get("scaler_version")
-            elif active_dir is not None:
-                scaler_version = read_scaler_version(active_dir)
+            raw_helix = (
+                build_status.get("installed_version") if build_status else None
+            ) or (active_dir.name if active_dir is not None else None)
+            raw_scaler = (
+                build_status.get("scaler_version") if build_status else None
+            ) or (read_scaler_version(active_dir) if active_dir is not None else None)
+            helixsr_version = (_normalize_ver(str(raw_helix)) or None) if raw_helix else None
+            scaler_version = (_normalize_ver(str(raw_scaler)) or None) if raw_scaler else None
 
             latest_tag = (
                 str(cached_latest.get("tag_name"))
                 if cached_latest and cached_latest.get("tag_name")
                 else None
+            )
+            latest_helixsr_version = (
+                (_normalize_ver(latest_tag) or None) if latest_tag else None
             )
             current_tag = active_dir.name if active_dir is not None else helixsr_version
             update_available = bool(
@@ -221,9 +250,9 @@ class Plugin:
 
             return {
                 "ok": True,
-                "helixsr_version": helixsr_version or (active_dir.name if active_dir else None),
+                "helixsr_version": helixsr_version,
                 "scaler_version": scaler_version,
-                "latest_helixsr_version": latest_tag,
+                "latest_helixsr_version": latest_helixsr_version,
                 "latest_scaler_version": scaler_version,
                 "update_available": update_available,
                 "ready": ready,
@@ -255,7 +284,7 @@ class Plugin:
                     if hasattr(self, "release_manager")
                     else {
                         "build_preset_k": False,
-                        "no_fg": False,
+                        "no_fg": True,
                         "vulkan": False,
                         "rebuild": False,
                     }
@@ -318,7 +347,7 @@ class Plugin:
     async def install_and_build_helixsr(
         self,
         build_preset_k: bool = False,
-        no_fg: bool = False,
+        no_fg: bool = True,
         vulkan: bool = False,
         rebuild: bool = False,
     ) -> dict[str, Any]:
@@ -550,7 +579,7 @@ class Plugin:
                 manifests=manifests,
                 force_refresh=bool(force_refresh),
             )
-            games = [_adapt_game_info(app, manifests) for app in raw_apps]
+            games = [_adapt_game_info(app, manifests, self.settings_dir) for app in raw_apps]
             selected_app_id = self.release_manager.get_selected_app_id()
             return {
                 "ok": True,
@@ -607,7 +636,7 @@ class Plugin:
                         cache_dir,
                         bool(force_refresh),
                     )
-                    return {"ok": True, "game": _adapt_game_info(raw, manifests)}
+                    return {"ok": True, "game": _adapt_game_info(raw, manifests, self.settings_dir)}
                 return {
                     "ok": False,
                     "game": None,
@@ -630,7 +659,15 @@ class Plugin:
                 raw["launch_options"] = str(matched.get("launch_options") or "")
             elif not raw.get("launch_options") and matched.get("launch_options"):
                 raw["launch_options"] = str(matched["launch_options"])
-            return {"ok": True, "game": _adapt_game_info(raw, manifests)}
+
+            exe_dir_val = raw.get("exe_dir")
+            if exe_dir_val and raw.get("installed_way") == "scaler":
+                try:
+                    await asyncio.to_thread(ensure_asi_bridge_deployed, Path(exe_dir_val), self.plugin_dir)
+                except Exception:
+                    pass
+
+            return {"ok": True, "game": _adapt_game_info(raw, manifests, self.settings_dir)}
         except Exception as exc:
             decky.logger.exception("inspect_game failed")
             return {"ok": False, "game": None, "error": str(exc)}
@@ -641,7 +678,7 @@ class Plugin:
         exe_dir: str,
         way: str,
         proxy_dll: str = "dxgi.dll",
-        fg_on: bool = True,
+        fg_on: bool = False,
     ) -> dict[str, Any]:
         """Apply ('s' / 'f') or remove ('r') HelixSR for a target game directory."""
         try:
@@ -710,12 +747,36 @@ class Plugin:
         try:
             self._ensure_initialized()
             exe_path = Path(exe_dir)
+            is_fsr = way in ("f", "fsr")
+
+            if not is_fsr:
+                try:
+                    await asyncio.to_thread(ensure_asi_bridge_deployed, exe_path, self.plugin_dir)
+                except Exception:
+                    pass
+
             scaler_settings = await asyncio.to_thread(read_scaler_settings, exe_path)
             fsr_settings = await asyncio.to_thread(read_fsr_dropin_settings, exe_path)
-            is_fsr = way in ("f", "fsr")
             live_state = _enrich_live_state(
                 await asyncio.to_thread(read_live_state, exe_path)
             )
+
+            # read helixsr-install.json for fsr_upscaler if present
+            fsr_upscaler: str | None = None
+            install_json = exe_path / "helixsr-install.json"
+            if install_json.is_file():
+                try:
+                    idata = json.loads(install_json.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(idata, dict):
+                        up = idata.get("upscaler") or idata.get("fsr_upscaler")
+                        if isinstance(up, str) and up.strip():
+                            fsr_upscaler = up.strip()
+                except (OSError, ValueError):
+                    pass
+
+            has_helixsr_ini = (exe_path / "helixsr.ini").is_file()
+            preset_k_available = (exe_path / "HelixSR" / "k" / "helixsr.dll").is_file()
+
             return {
                 "ok": True,
                 "exe_dir": str(exe_path),
@@ -723,6 +784,9 @@ class Plugin:
                 "settings": fsr_settings if is_fsr else scaler_settings,
                 "fsr_settings": fsr_settings,
                 "live_state": live_state,
+                "fsr_upscaler": fsr_upscaler,
+                "has_helixsr_ini": has_helixsr_ini,
+                "preset_k_available": preset_k_available,
                 "ini_path": str(
                     exe_path / ("helixsr.ini" if is_fsr else "OptiScaler.ini")
                 ),
@@ -773,16 +837,31 @@ class Plugin:
             fsr_settings = await asyncio.to_thread(read_fsr_dropin_settings, exe_path)
 
             live_sent = False
+            seq_val = 0
             if live_changes:
                 live_res = await asyncio.to_thread(
                     send_live_update, exe_path, live_changes
                 )
                 live_sent = bool(live_res.get("sent", False))
+                seq_val = int(live_res.get("seq") or 0)
 
-            live_state = _enrich_live_state(
-                await asyncio.to_thread(read_live_state, exe_path)
-            )
-            live_applied = bool(live_sent and live_state.get("connected", False))
+            ack_confirmed = False
+            live_state_raw: dict[str, Any] | None = None
+            if live_sent:
+                try:
+                    live_state_raw = await asyncio.to_thread(
+                        wait_for_live_ack, exe_path, seq_val, 1.0, 0.05
+                    )
+                    ack_confirmed = bool(live_state_raw.get("ack_confirmed", False))
+                except Exception:
+                    live_state_raw = None
+
+            if live_state_raw is None:
+                live_state_raw = await asyncio.to_thread(read_live_state, exe_path)
+
+            live_state = _enrich_live_state(live_state_raw)
+            live_applied = bool(live_sent and ack_confirmed)
+            preset_k_available = (exe_path / "HelixSR" / "k" / "helixsr.dll").is_file()
 
             return {
                 "ok": True,
@@ -794,6 +873,7 @@ class Plugin:
                 "live_applied": live_applied,
                 "live_sent": live_sent,
                 "restart_required_changed": bool(restart_required_changed),
+                "preset_k_available": preset_k_available,
                 "ini_path": str(exe_path / "OptiScaler.ini"),
             }
         except Exception as exc:
@@ -856,3 +936,36 @@ class Plugin:
         except Exception as exc:
             decky.logger.exception("toggle_in_game_overlay failed")
             return {"ok": False, "live_sent": False, "error": str(exc)}
+
+    async def install_reframework(self, exe_dir: str, app_id: int = 0) -> dict[str, Any]:
+        """Install REFramework for an RE Engine game directory."""
+        try:
+            self._ensure_initialized()
+            exe_path = Path(exe_dir)
+            res = await asyncio.to_thread(
+                install_reframework,
+                exe_path,
+                self.runtime_dir,
+                self.settings_dir,
+                int(app_id),
+            )
+            return res
+        except Exception as exc:
+            decky.logger.exception("install_reframework failed")
+            return {"ok": False, "error": str(exc)}
+
+    async def remove_reframework(self, exe_dir: str, app_id: int = 0) -> dict[str, Any]:
+        """Remove REFramework from an RE Engine game directory."""
+        try:
+            self._ensure_initialized()
+            exe_path = Path(exe_dir)
+            res = await asyncio.to_thread(
+                remove_reframework,
+                exe_path,
+                self.settings_dir,
+                int(app_id),
+            )
+            return res
+        except Exception as exc:
+            decky.logger.exception("remove_reframework failed")
+            return {"ok": False, "error": str(exc)}

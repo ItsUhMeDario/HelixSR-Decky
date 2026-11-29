@@ -16,7 +16,7 @@ using namespace helixsr;
 
 constexpr size_t kMaxIniBytes = 65536;
 constexpr size_t kRelaySize = 64;
-constexpr DWORD kPollIntervalMs = 200;
+constexpr DWORD kPollIntervalMs = 50;
 constexpr ULONGLONG kStateFlushIntervalMs = 500;
 constexpr uintptr_t kMaxRelayDistance = 0x5FFF0000ULL;  // Within +/- 1.5GB
 
@@ -178,15 +178,36 @@ void* allocate_near_relay(uintptr_t rip_next) noexcept {
     return nullptr;
 }
 
+bool patch_rel32_callsite(uintptr_t callsite, uintptr_t relay_addr) noexcept {
+    const uintptr_t rip_next = callsite + 5;
+    const int64_t rel64 = static_cast<int64_t>(relay_addr) - static_cast<int64_t>(rip_next);
+    if (rel64 < INT32_MIN || rel64 > INT32_MAX) {
+        return false;
+    }
+    const int32_t rel32 = static_cast<int32_t>(rel64);
+
+    DWORD old_prot = 0;
+    if (!VirtualProtect(reinterpret_cast<LPVOID>(callsite), 5, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        return false;
+    }
+
+    std::memcpy(reinterpret_cast<void*>(callsite + 1), &rel32, sizeof(rel32));
+
+    DWORD dummy_prot = 0;
+    VirtualProtect(reinterpret_cast<LPVOID>(callsite), 5, old_prot, &dummy_prot);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(callsite), 5);
+    return true;
+}
+
 bool install_render_menu_hook(uintptr_t core_base) noexcept {
     if (!scaler::verify_render_menu_callsite(core_base)) {
         return false;
     }
 
-    const uintptr_t callsite = core_base + scaler::kRenderMenuCallsiteRva;
-    const uintptr_t rip_next = callsite + 5;
+    const uintptr_t callsite_dx = core_base + scaler::kRenderMenuCallsiteDxRva;
+    const uintptr_t callsite_ov = core_base + scaler::kRenderMenuCallsiteOverlayRva;
 
-    auto* relay = static_cast<uint8_t*>(allocate_near_relay(rip_next));
+    auto* relay = static_cast<uint8_t*>(allocate_near_relay(callsite_dx + 5));
     if (!relay) {
         return false;
     }
@@ -199,28 +220,21 @@ bool install_render_menu_hook(uintptr_t core_base) noexcept {
     std::memcpy(relay + 2, &target, sizeof(target));
     relay[10] = 0xFF;
     relay[11] = 0xE0;
-
-    const int64_t rel64 = static_cast<int64_t>(reinterpret_cast<uintptr_t>(relay)) -
-                          static_cast<int64_t>(rip_next);
-    if (rel64 < INT32_MIN || rel64 > INT32_MAX) {
-        VirtualFree(relay, 0, MEM_RELEASE);
-        return false;
-    }
-    const int32_t rel32 = static_cast<int32_t>(rel64);
-
-    DWORD old_prot = 0;
-    if (!VirtualProtect(reinterpret_cast<LPVOID>(callsite), 5, PAGE_EXECUTE_READWRITE, &old_prot)) {
-        VirtualFree(relay, 0, MEM_RELEASE);
-        return false;
-    }
-
-    std::memcpy(reinterpret_cast<void*>(callsite + 1), &rel32, sizeof(rel32));
-
-    DWORD dummy_prot = 0;
-    VirtualProtect(reinterpret_cast<LPVOID>(callsite), 5, old_prot, &dummy_prot);
-
     FlushInstructionCache(GetCurrentProcess(), relay, kRelaySize);
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<LPCVOID>(callsite), 5);
+
+    const uintptr_t relay_addr = reinterpret_cast<uintptr_t>(relay);
+    const int64_t rel64_dx = static_cast<int64_t>(relay_addr) - static_cast<int64_t>(callsite_dx + 5);
+    const int64_t rel64_ov = static_cast<int64_t>(relay_addr) - static_cast<int64_t>(callsite_ov + 5);
+    if (rel64_dx < INT32_MIN || rel64_dx > INT32_MAX ||
+        rel64_ov < INT32_MIN || rel64_ov > INT32_MAX) {
+        VirtualFree(relay, 0, MEM_RELEASE);
+        return false;
+    }
+
+    if (!patch_rel32_callsite(callsite_dx, relay_addr) ||
+        !patch_rel32_callsite(callsite_ov, relay_addr)) {
+        return false;
+    }
     return true;
 }
 
@@ -262,25 +276,74 @@ bool read_file_bytes(const wchar_t* path, char* out_buf, size_t max_bytes, size_
     return true;
 }
 
+void escape_json_str(const char* in, char* out, size_t out_cap) noexcept {
+    if (!out || out_cap == 0) {
+        return;
+    }
+    size_t j = 0;
+    if (in) {
+        for (size_t i = 0; in[i] != '\0' && j + 1 < out_cap; ++i) {
+            const unsigned char c = static_cast<unsigned char>(in[i]);
+            if (c < 0x20) {
+                continue;
+            }
+            if (c == '"' || c == '\\') {
+                if (j + 2 >= out_cap) {
+                    break;
+                }
+                out[j++] = '\\';
+            }
+            out[j++] = static_cast<char>(c);
+        }
+    }
+    out[j] = '\0';
+}
+
+const char* resolve_active_model(const scaler::StateSnapshot& snap,
+                                 char* escaped_buf,
+                                 size_t escaped_cap) noexcept {
+    if (snap.custom_upscaler[0] != '\0') {
+        escape_json_str(snap.custom_upscaler, escaped_buf, escaped_cap);
+        return escaped_buf;
+    }
+    if (snap.active_backend == 7 || snap.active_backend == 8) {
+        return (snap.ffx_index <= 0) ? "hlx_fsr4" : "amd_fsr";
+    }
+    if (snap.active_backend == 9 || snap.active_backend == 10) {
+        return cmd::detail::iequals(snap.dlss_model, "k") ? "hlx_dlss_k" : "hlx_dlss";
+    }
+    return scaler::backend_to_string(snap.active_backend);
+}
+
 void write_state_json(bool live_supported,
                       const scaler::StateSnapshot& snap,
                       uint64_t last_seq) noexcept {
-    char json[512];
+    char escaped_model[128] = {};
+    const char* active_model =
+        live_supported ? resolve_active_model(snap, escaped_model, sizeof(escaped_model))
+                       : "unknown";
+    char json[768];
     const int n = std::snprintf(
         json,
         sizeof(json),
         "{\n"
+        "  \"pid\": %lu,\n"
         "  \"live_supported\": %s,\n"
         "  \"menu_inited\": %s,\n"
+        "  \"upscaler_active\": %s,\n"
         "  \"last_seq\": %llu,\n"
         "  \"api\": \"%s\",\n"
-        "  \"active_backend\": \"%s\"\n"
+        "  \"active_backend\": \"%s\",\n"
+        "  \"active_model\": \"%s\"\n"
         "}\n",
+        static_cast<unsigned long>(GetCurrentProcessId()),
         live_supported ? "true" : "false",
         (live_supported && snap.menu_inited) ? "true" : "false",
+        (live_supported && snap.upscaler_active) ? "true" : "false",
         static_cast<unsigned long long>(last_seq),
         live_supported ? scaler::api_to_string(snap.api) : "unknown",
-        live_supported ? scaler::backend_to_string(snap.active_backend) : "unknown");
+        live_supported ? scaler::backend_to_string(snap.active_backend) : "unknown",
+        active_model);
 
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(json)) {
         return;
@@ -307,10 +370,6 @@ void write_state_json(bool live_supported,
 }
 
 DWORD WINAPI WorkerThreadProc(LPVOID /*param*/) noexcept {
-    FILETIME last_cmd_mtime{};
-    DWORD last_cmd_size_low = 0;
-    DWORD last_cmd_size_high = 0;
-    bool have_cmd_stat = false;
     uint64_t last_queued_seq = 0;
 
     uint64_t last_written_seq = UINT64_MAX;
@@ -320,35 +379,18 @@ DWORD WINAPI WorkerThreadProc(LPVOID /*param*/) noexcept {
 
     while (InterlockedCompareExchange(&g_stopping, 0, 0) == 0) {
         if (g_liveSupported) {
-            WIN32_FILE_ATTRIBUTE_DATA fad{};
-            if (GetFileAttributesExW(g_cmdPath, GetFileExInfoStandard, &fad)) {
-                const bool changed =
-                    !have_cmd_stat ||
-                    fad.ftLastWriteTime.dwLowDateTime != last_cmd_mtime.dwLowDateTime ||
-                    fad.ftLastWriteTime.dwHighDateTime != last_cmd_mtime.dwHighDateTime ||
-                    fad.nFileSizeLow != last_cmd_size_low ||
-                    fad.nFileSizeHigh != last_cmd_size_high;
+            size_t len = 0;
+            if (read_file_bytes(g_cmdPath, ini_buf, sizeof(ini_buf), len)) {
+                cmd::BridgeCommand parsed{};
+                if (cmd::parse_command_ini(ini_buf, len, parsed) &&
+                    parsed.seq > 0 &&
+                    parsed.seq != last_queued_seq) {
+                    AcquireSRWLockExclusive(&g_cmdLock);
+                    g_pendingCmd = parsed;
+                    g_hasPendingCmd = true;
+                    ReleaseSRWLockExclusive(&g_cmdLock);
 
-                if (changed) {
-                    size_t len = 0;
-                    if (read_file_bytes(g_cmdPath, ini_buf, sizeof(ini_buf), len)) {
-                        last_cmd_mtime = fad.ftLastWriteTime;
-                        last_cmd_size_low = fad.nFileSizeLow;
-                        last_cmd_size_high = fad.nFileSizeHigh;
-                        have_cmd_stat = true;
-
-                        cmd::BridgeCommand parsed{};
-                        if (cmd::parse_command_ini(ini_buf, len, parsed) &&
-                            parsed.seq > 0 &&
-                            parsed.seq != last_queued_seq) {
-                            AcquireSRWLockExclusive(&g_cmdLock);
-                            g_pendingCmd = parsed;
-                            g_hasPendingCmd = true;
-                            ReleaseSRWLockExclusive(&g_cmdLock);
-
-                            last_queued_seq = parsed.seq;
-                        }
-                    }
+                    last_queued_seq = parsed.seq;
                 }
             }
         }

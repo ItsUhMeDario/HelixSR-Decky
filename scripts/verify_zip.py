@@ -25,6 +25,7 @@ REQUIRED_FILES = (
     "py_modules/helixsr_decky/steam_apps.py",
     "py_modules/helixsr_decky/ini_manager.py",
     "py_modules/helixsr_decky/live_bridge.py",
+    "py_modules/helixsr_decky/reframework.py",
 )
 
 FORBIDDEN_SUBSTRINGS = (

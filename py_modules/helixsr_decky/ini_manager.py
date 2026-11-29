@@ -21,6 +21,7 @@ OPTISCALER_KEY_MAP: dict[str, tuple[str, str]] = {
     "HelixSRDlss": ("DLSS", "HelixSR"),
     "FfxUpscalerIndex": ("FSR", "UpscalerIndex"),
     "FfxFGIndex": ("FSR", "FGIndex"),
+    "DlssModel": ("HelixSR", "DlssModel"),
     "Int8": ("HelixSR", "Int8"),
     "DeepReuse": ("HelixSR", "DeepReuse"),
     "PauseFGInMenu": ("HelixSR", "PauseFGInMenu"),
@@ -40,6 +41,8 @@ OPTISCALER_KEY_MAP: dict[str, tuple[str, str]] = {
     "SpoofingVulkan": ("Spoofing", "Vulkan"),
     "OverlayMenu": ("Menu", "OverlayMenu"),
     "ShowFps": ("Menu", "ShowFps"),
+    "FpsOverlayType": ("Menu", "FpsOverlayType"),
+    "DisableOverlays": ("Hotfix", "DisableOverlays"),
     "LoadAsiPlugins": ("Plugins", "LoadAsiPlugins"),
 }
 
@@ -420,6 +423,47 @@ def write_scaler_settings(
                 live_changes[key] = val_str
             if key in restart_keys_set:
                 restart_required_changed = True
+
+    if (
+        "FGEnabled" in updates
+        and _format_ini_value(updates["FGEnabled"]).strip().lower()
+        in ("true", "1", "on", "yes")
+    ):
+        if "FGInput" not in updates:
+            cur_fg_input = (opti_doc.get("FrameGen", "FGInput") or "").strip().lower()
+            if not cur_fg_input or cur_fg_input in ("auto", "nofg"):
+                opti_doc.set("FrameGen", "FGInput", "nvngxfg")
+                opti_dirty = True
+                if previous.get("FGInput") != "nvngxfg":
+                    restart_required_changed = True
+        if "FGNvngxReplacement" not in updates:
+            cur_rep = (
+                (opti_doc.get("FrameGen", "FGNvngxReplacement") or "").strip().lower()
+            )
+            if not cur_rep or cur_rep == "auto":
+                opti_doc.set("FrameGen", "FGNvngxReplacement", "HelixSR-FG")
+                opti_dirty = True
+                if previous.get("FGNvngxReplacement") != "HelixSR-FG":
+                    restart_required_changed = True
+
+    if (
+        "FGEnabled" in updates
+        and _format_ini_value(updates["FGEnabled"]).strip().lower()
+        in ("false", "0", "off", "no")
+        and "FGDLSSGOverrideInterpolationCount" not in updates
+    ):
+        opti_doc.set("DLSSG", "OverrideInterpolationCount", "auto")
+        opti_dirty = True
+
+    if (
+        "ShowFps" in updates
+        and _format_ini_value(updates["ShowFps"]).strip().lower()
+        in ("true", "1", "on", "yes")
+        and "FpsOverlayType" not in updates
+        and opti_doc.get("Menu", "FpsOverlayType") is None
+    ):
+        opti_doc.set("Menu", "FpsOverlayType", "1")
+        opti_dirty = True
 
     if opti_dirty:
         opti_doc.save(opti_path)

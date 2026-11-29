@@ -115,14 +115,41 @@ def send_toggle_overlay(exe_dir: Path) -> dict[str, Any]:
     return {"sent": True, "seq": seq}
 
 
+def wait_for_live_ack(
+    exe_dir: Path,
+    seq: int,
+    timeout_sec: float = 0.65,
+    poll_sec: float = 0.05,
+) -> dict[str, Any]:
+    """Wait briefly for HelixSRDeckyBridge.asi to acknowledge seq in state JSON."""
+    state = read_live_state(exe_dir)
+    if seq <= 0 or not (state.get("connected") and state.get("live_supported")):
+        return {**state, "ack_confirmed": False}
+    if int(state.get("last_seq") or 0) >= seq:
+        return {**state, "ack_confirmed": True}
+
+    deadline = time.monotonic() + max(0.0, timeout_sec)
+    while time.monotonic() < deadline:
+        time.sleep(poll_sec)
+        state = read_live_state(exe_dir)
+        if not (state.get("connected") and state.get("live_supported")):
+            return {**state, "ack_confirmed": False}
+        if int(state.get("last_seq") or 0) >= seq:
+            return {**state, "ack_confirmed": True}
+
+    return {**state, "ack_confirmed": int(state.get("last_seq") or 0) >= seq}
+
+
 def read_live_state(exe_dir: Path, max_age_sec: float = 5.0) -> dict[str, Any]:
     """Read and validate the live bridge state JSON written by HelixSR."""
     default_state: dict[str, Any] = {
         "connected": False,
         "live_supported": False,
+        "upscaler_active": False,
         "pid": None,
         "api": "",
         "active_backend": "",
+        "active_model": "",
         "last_seq": 0,
         "last_status": "",
         "last_error": "",
@@ -162,9 +189,11 @@ def read_live_state(exe_dir: Path, max_age_sec: float = 5.0) -> dict[str, Any]:
     return {
         "connected": connected,
         "live_supported": live_supported,
+        "upscaler_active": bool(raw.get("upscaler_active", False)) if connected else False,
         "pid": pid,
         "api": str(raw.get("api") or ""),
         "active_backend": str(raw.get("active_backend") or ""),
+        "active_model": str(raw.get("active_model") or ""),
         "last_seq": last_seq,
         "last_status": str(raw.get("last_status") or ""),
         "last_error": str(raw.get("last_error") or ""),

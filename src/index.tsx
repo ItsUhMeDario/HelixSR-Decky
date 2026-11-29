@@ -20,7 +20,7 @@ let cachedActiveTab: ActiveTab = "game";
 
 const DEFAULT_BUILD_OPTIONS: BuildOptions = {
   build_preset_k: false,
-  no_fg: false,
+  no_fg: true,
   vulkan: false,
   rebuild: false,
 };
@@ -48,6 +48,8 @@ function HelixSRPluginContent() {
 
   const hasHydratedBuildOptionsRef = useRef(false);
   const userToggledBuildOptionsRef = useRef(false);
+  const isBuildingRef = useRef(isBuilding);
+  isBuildingRef.current = isBuilding;
 
   const refreshCoreStatus = useCallback(async () => {
     setLoadingCore(true);
@@ -64,9 +66,19 @@ function HelixSRPluginContent() {
       }
       if (status.building) {
         setIsBuilding(true);
+      } else if (status.ok === false && !isBuildingRef.current) {
+        setCoreNotice({
+          text: status.error || "Failed to query HelixSR backend.",
+          isError: true,
+        });
       }
-    } catch {
-      // Preserve last known status if transient RPC error occurs.
+    } catch (err) {
+      if (!isBuildingRef.current) {
+        setCoreNotice({
+          text: err instanceof Error ? err.message : "Failed to query HelixSR backend.",
+          isError: true,
+        });
+      }
     } finally {
       setLoadingCore(false);
     }
@@ -157,12 +169,16 @@ function HelixSRPluginContent() {
         style={{
           flex: 1,
           minWidth: 0,
-          padding: "7px 10px",
+          padding: "7px 8px",
           fontSize: "13px",
           fontWeight,
           backgroundColor,
           color,
           boxShadow,
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          boxSizing: "border-box",
         }}
       >
         {label}
@@ -171,13 +187,24 @@ function HelixSRPluginContent() {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column" }}>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        width: "100%",
+        maxWidth: "100%",
+        boxSizing: "border-box",
+        overflowX: "hidden",
+      }}
+    >
       <Focusable
         flow-children="horizontal"
         style={{
           display: "flex",
           gap: "6px",
-          padding: "8px 16px 4px",
+          padding: "8px 12px 4px",
+          width: "100%",
+          boxSizing: "border-box",
         }}
       >
         {renderTabButton("game", "Game")}

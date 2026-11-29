@@ -7,15 +7,50 @@ import type {
   CoreStatus,
   DownloadProgressEvent,
   GameSettingsResponse,
+  ReframeworkStatus,
   SteamGameInfo,
   UpdateAllResult,
   UpdateCheckResult,
 } from "./types";
 
 /**
+ * Wrap a read/query RPC with a timeout so hung backend calls surface an error instead of stalling UI state.
+ */
+function withRpcTimeout<Args extends unknown[], Ret>(
+  fn: (...args: Args) => Promise<Ret>,
+  timeoutMs: number,
+  methodName: string
+): (...args: Args) => Promise<Ret> {
+  return (...args: Args) =>
+    new Promise<Ret>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(
+          new Error(
+            `Backend RPC '${methodName}' timed out after ${Math.round(timeoutMs / 1000)}s.`
+          )
+        );
+      }, timeoutMs);
+      fn(...args).then(
+        (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+}
+
+/**
  * Fetch installed HelixSR & HelixSR-Scaler versions, ready flags, and patched game count.
  */
-export const getCoreStatus = callable<[], CoreStatus>("get_core_status");
+export const getCoreStatus = withRpcTimeout(
+  callable<[], CoreStatus>("get_core_status"),
+  15_000,
+  "get_core_status"
+);
 
 /**
  * Check upstream releases for HelixSR and HelixSR-Scaler updates.
@@ -46,10 +81,14 @@ export const setBuildOptions = callable<
 /**
  * List installed Steam games and Non-Steam shortcuts with HelixSR metadata.
  */
-export const listSteamGames = callable<
-  [forceRefresh?: boolean],
-  { ok: boolean; games: SteamGameInfo[]; selected_app_id?: number | null; error?: string }
->("list_steam_games");
+export const listSteamGames = withRpcTimeout(
+  callable<
+    [forceRefresh?: boolean],
+    { ok: boolean; games: SteamGameInfo[]; selected_app_id?: number | null; error?: string }
+  >("list_steam_games"),
+  15_000,
+  "list_steam_games"
+);
 
 /**
  * Persist the selected game's app ID in backend settings.json.
@@ -62,10 +101,14 @@ export const setSelectedGame = callable<
 /**
  * Inspect a specific game directory (or candidate override) for upscalers and HelixSR state.
  */
-export const inspectGame = callable<
-  [appId: number, exeDirOverride?: string | null, forceRefresh?: boolean],
-  { ok: boolean; game: SteamGameInfo | null; error?: string }
->("inspect_game");
+export const inspectGame = withRpcTimeout(
+  callable<
+    [appId: number, exeDirOverride?: string | null, forceRefresh?: boolean],
+    { ok: boolean; game: SteamGameInfo | null; error?: string }
+  >("inspect_game"),
+  20_000,
+  "inspect_game"
+);
 
 /**
  * Apply (`"s"` / `"f"`) or remove (`"r"`) HelixSR in the target executable directory.
@@ -76,6 +119,22 @@ export const applyGameMethod = callable<
 >("apply_game_method");
 
 /**
+ * Install REFramework (dinput8.dll) into an RE Engine game directory.
+ */
+export const installReframework = callable<
+  [exeDir: string, appId?: number],
+  ActionResult & { reframework?: ReframeworkStatus }
+>("install_reframework");
+
+/**
+ * Remove REFramework from an RE Engine game directory.
+ */
+export const removeReframework = callable<
+  [exeDir: string, appId?: number],
+  ActionResult & { reframework?: ReframeworkStatus }
+>("remove_reframework");
+
+/**
  * Re-apply core HelixSR updates across all previously patched games.
  */
 export const updateAllGames = callable<[], UpdateAllResult>("update_all_games");
@@ -83,7 +142,9 @@ export const updateAllGames = callable<[], UpdateAllResult>("update_all_games");
 /**
  * Read game INI settings and live ASI socket connection state.
  */
-export const getGameSettings = callable<[exeDir: string, way?: string], GameSettingsResponse>(
+export const getGameSettings = withRpcTimeout(
+  callable<[exeDir: string, way?: string], GameSettingsResponse>("get_game_settings"),
+  10_000,
   "get_game_settings"
 );
 
@@ -96,7 +157,7 @@ export const updateGameSettings = callable<
 >("update_game_settings");
 
 /**
- * Apply a named HelixSR-Scaler preset (`deck_balanced`, `deck_quality`, `smooth_fg`).
+ * Apply a named HelixSR-Scaler preset (`deck_balanced`, `deck_quality`).
  */
 export const applyPreset = callable<[exeDir: string, presetId: string], GameSettingsResponse>(
   "apply_preset"

@@ -15,7 +15,10 @@ if str(PY_MODULES_DIR) not in sys.path:
     sys.path.insert(0, str(PY_MODULES_DIR))
 
 from helixsr_decky.steam_apps import (  # noqa: E402
+    inspect_binary_header,
+    inspect_game_cached,
     inspect_game_dir,
+    is_game_running_or_updating,
     list_steam_apps,
     parse_shortcuts_vdf,
     parse_vdf,
@@ -273,6 +276,157 @@ class TestListSteamApps(unittest.TestCase):
             self.assertEqual(apps[1]["name"], "Cool Game")
             self.assertFalse(apps[1]["is_shortcut"])
             self.assertEqual(apps[1]["app_id"], 1091500)
+
+
+class TestSteamAppsEnhancements(unittest.TestCase):
+    """Tests for RE Engine, RDR2/DX11 compat profiles, PE checks, and anti-cheat matching."""
+
+    def test_re_engine_and_rdr2_compatibility_profiles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game_dir = Path(tmp) / "ReEngineGame"
+            game_dir.mkdir()
+            (game_dir / "re_chunk_000.pak").write_bytes(b"PAK")
+            exe_dir = game_dir / "x64"
+            exe_dir.mkdir()
+            (exe_dir / "game.exe").write_bytes(b"MZ" + b"\x00" * 256)
+            (exe_dir / "d3d12.dll").write_bytes(b"MZ")
+
+            info = inspect_game_dir(str(game_dir), app_id=1446780, name="RE Engine Title")
+            self.assertTrue(info.get("is_re_engine", True))
+
+            rdr2_dir = Path(tmp) / "RDR2"
+            rdr2_exe_dir = rdr2_dir / "x64"
+            rdr2_exe_dir.mkdir(parents=True)
+            (rdr2_exe_dir / "RDR2.exe").write_bytes(b"MZ" + b"\x00" * 256)
+            rdr2_info = inspect_game_dir(str(rdr2_dir), app_id=1174180, name="Red Dead Redemption 2")
+            self.assertEqual(rdr2_info.get("preferred_proxy_dll"), "winmm.dll")
+            self.assertEqual(rdr2_info.get("required_launch_env"), ["SteamDeck=0"])
+            self.assertIn("winmm.dll", rdr2_info.get("compat_note") or "")
+            self.assertIn("SteamDeck=0", rdr2_info.get("compat_note") or "")
+
+    def test_pe64_import_directory_beyond_16kb(self) -> None:
+        def _build_pe64_with_import(dll_name: bytes) -> bytes:
+            # Put .rdata section at file offset 0x5000 (beyond 16 KB) and VA 0x2000
+            buf = bytearray(0x6000)
+            buf[0:2] = b"MZ"
+            pe_off = 0x80
+            struct.pack_into("<I", buf, 60, pe_off)
+            buf[pe_off:pe_off + 4] = b"PE\x00\x00"
+            struct.pack_into("<H", buf, pe_off + 4, 0x8664)   # Machine: x86_64
+            struct.pack_into("<H", buf, pe_off + 6, 1)        # NumberOfSections
+            opt_size = 240
+            struct.pack_into("<H", buf, pe_off + 20, opt_size)
+            opt_off = pe_off + 24
+            struct.pack_into("<H", buf, opt_off, 0x020B)      # PE32+
+            # DataDirectory[1] = Import Table at opt_off + 120
+            import_rva = 0x2000
+            struct.pack_into("<II", buf, opt_off + 120, import_rva, 40)
+            # Section header (.rdata)
+            sec_off = opt_off + opt_size
+            buf[sec_off:sec_off + 8] = b".rdata\x00\x00"
+            struct.pack_into("<IIII", buf, sec_off + 8, 0x1000, 0x2000, 0x1000, 0x5000)
+            # Import descriptor at file offset 0x5000: Name RVA = 0x2030 -> file offset 0x5030
+            struct.pack_into("<IIIII", buf, 0x5000, 0, 0, 0, 0x2030, 0x2040)
+            buf[0x5030:0x5030 + len(dll_name) + 1] = dll_name + b"\x00"
+            return bytes(buf)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dx12_exe = Path(tmp) / "dx12.exe"
+            dx12_exe.write_bytes(_build_pe64_with_import(b"d3d12.dll"))
+            res_dx12 = inspect_binary_header(dx12_exe)
+            self.assertEqual(res_dx12["kind"], "pe64")
+            self.assertTrue(res_dx12["is_x64_pe"])
+            self.assertTrue(res_dx12["imports_d3d12"])
+
+            k32_exe = Path(tmp) / "k32.exe"
+            k32_exe.write_bytes(_build_pe64_with_import(b"kernel32.dll"))
+            res_k32 = inspect_binary_header(k32_exe)
+            self.assertEqual(res_k32["kind"], "pe64")
+            self.assertTrue(res_k32["is_x64_pe"])
+            self.assertFalse(res_k32["imports_d3d12"])
+
+    def test_is_game_running_or_updating_acf_and_exact_env_match(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            steam_root = tmp_path / "Steam"
+            steamapps = steam_root / "steamapps"
+            steamapps.mkdir(parents=True)
+            (steamapps / "libraryfolders.vdf").write_text(
+                f'"libraryfolders"\n{{\n  "0"\n  {{\n    "path" "{steam_root}"\n  }}\n}}\n',
+                encoding="utf-8",
+            )
+            (steamapps / "appmanifest_123.acf").write_text(
+                '"AppState"\n{\n  "appid" "123"\n  "StateFlags" "2"\n}\n',
+                encoding="utf-8",
+            )
+
+            busy, reason = is_game_running_or_updating(123, steam_root=steam_root)
+            self.assertTrue(busy)
+            self.assertIn("updating", (reason or "").lower())
+
+            # Mark installed (StateFlags=4) and test /proc environ boundary matching
+            (steamapps / "appmanifest_123.acf").write_text(
+                '"AppState"\n{\n  "appid" "123"\n  "StateFlags" "4"\n}\n',
+                encoding="utf-8",
+            )
+            fake_proc = tmp_path / "proc"
+            other_pid = fake_proc / "999991"
+            other_pid.mkdir(parents=True)
+            (other_pid / "environ").write_bytes(b"SteamAppId=123456\x00HOME=/home/deck\x00")
+            (other_pid / "cmdline").write_bytes(b"/games/other.exe\x00")
+
+            orig_path = Path
+
+            def _fake_path(p: object) -> Path:
+                if p == "/proc":
+                    return fake_proc
+                return orig_path(p)  # type: ignore[arg-type]
+
+            with mock.patch("helixsr_decky.steam_apps.Path", side_effect=_fake_path):
+                busy_sub, _ = is_game_running_or_updating(123, steam_root=steam_root)
+                self.assertFalse(busy_sub)
+
+                (other_pid / "environ").write_bytes(b"SteamAppId=123\x00HOME=/home/deck\x00")
+                busy_exact, reason_exact = is_game_running_or_updating(123, steam_root=steam_root)
+                self.assertTrue(busy_exact)
+                self.assertIn("close the game", (reason_exact or "").lower())
+
+    def test_inspect_game_cached_clears_unmanaged_proxy_warning_live(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            game_dir = tmp_path / "ProxyGame"
+            exe_dir = game_dir / "Binaries"
+            exe_dir.mkdir(parents=True)
+            (exe_dir / "ProxyGame.exe").write_bytes(b"MZ" + b"\x00" * 256)
+            (exe_dir / "dxgi.dll").write_bytes(b"MZ")
+
+            cache_dir = tmp_path / "cache"
+            res1 = inspect_game_cached(str(game_dir), app_id=600, name="ProxyGame", cache_dir=cache_dir)
+            self.assertIn("unmanaged dxgi.dll", (res1.get("unmanaged_proxy_warning") or "").lower())
+
+            # Patch inside exe_dir without modifying root game_dir mtime
+            (exe_dir / "HelixSR-Scaler.files").write_text("version=2.3.1\nname=dxgi.dll\n", encoding="utf-8")
+            (exe_dir / "OptiScaler.ini").write_text("[Upscalers]\nDx12Upscaler=auto\n", encoding="utf-8")
+
+            res2 = inspect_game_cached(str(game_dir), app_id=600, name="ProxyGame", cache_dir=cache_dir)
+            self.assertEqual(res2["installed_way"], "scaler")
+            self.assertIsNone(res2["unmanaged_proxy_warning"])
+
+    def test_pe_checks_and_anticheat_normalization(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game_dir = Path(tmp) / "CheckedGame"
+            exe_dir = game_dir / "Binaries"
+            exe_dir.mkdir(parents=True)
+            (exe_dir / "linux_bin").write_bytes(b"\x7fELF" + b"\x00" * 100)
+            (exe_dir / "eajavelin.exe").write_bytes(b"MZ")
+            (exe_dir / "BEClient_x64.dll").write_bytes(b"MZ")
+
+            info = inspect_game_dir(str(game_dir), app_id=999, name="Anticheat Linux Game")
+            self.assertIn("unsupported_reason", info)
+            self.assertIn("EAAntiCheat", info["anticheat"])
+            self.assertIn("BattlEye", info["anticheat"])
 
 
 if __name__ == "__main__":

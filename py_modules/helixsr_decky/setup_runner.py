@@ -22,10 +22,17 @@ from typing import Any, Callable
 from .ini_manager import (
     IniDocument,
     read_fsr_dropin_settings,
+    read_scaler_settings,
     write_fsr_dropin_settings,
+    write_scaler_settings,
 )
 from .ssl_utils import find_ca_bundle
-from .steam_apps import get_library_folders, get_steam_root
+from .steam_apps import (
+    GAME_COMPAT_PROFILES,
+    get_library_folders,
+    get_steam_root,
+    is_game_running_or_updating,
+)
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
@@ -196,6 +203,18 @@ def _proton_sort_key(proton_dir_name: str) -> tuple[int, str]:
     return (3, low)
 
 
+def _probe_wine_binary(wine_bin: Path) -> bool:
+    """Verify wine binary exists, is executable, and has an ELF or script header."""
+    try:
+        if not wine_bin.is_file() or not os.access(wine_bin, os.X_OK):
+            return False
+        with open(wine_bin, "rb") as fh:
+            head = fh.read(4)
+        return head.startswith(b"\x7fELF") or head.startswith(b"#!")
+    except OSError:
+        return False
+
+
 def find_proton_runtime(steam_root: Path | None = None) -> Path | None:
     """Discover a Proton wine binary across Steam libraries and compatibilitytools.d."""
     _, _, home_dir, _ = _resolve_target_user()
@@ -223,20 +242,19 @@ def find_proton_runtime(steam_root: Path | None = None) -> Path | None:
         for entry in entries:
             if not entry.is_dir() or not entry.name.lower().startswith("proton"):
                 continue
-            wine_bin = entry / "files" / "bin" / "wine"
-            if wine_bin.is_file():
-                tier, low_name = _proton_sort_key(entry.name)
-                # Negative version ordering for Proton 9* / Proton* fallback names
-                rev_order = -sum(
-                    ord(ch) for ch in low_name[:4]
-                ) if low_name else 0
-                proton_candidates.append(((tier, rev_order, entry.name.lower()), wine_bin))
+            for rel_bin in (("files", "bin", "wine"), ("dist", "bin", "wine")):
+                wine_bin = entry.joinpath(*rel_bin)
+                if _probe_wine_binary(wine_bin):
+                    tier, low_name = _proton_sort_key(entry.name)
+                    rev_order = -sum(
+                        ord(ch) for ch in low_name[:4]
+                    ) if low_name else 0
+                    proton_candidates.append(((tier, rev_order, entry.name.lower()), wine_bin))
+                    break
 
-    # Prefer Proton Experimental, Proton 9*, Proton - Hotfix, then newer Proton*
     if proton_candidates:
         def _rank(item: tuple[tuple[int, int, str], Path]) -> tuple[int, str]:
             tier, _, name_low = item[0]
-            # Sort descending within Proton 9* and generic Proton* tiers
             inv_name = "".join(chr(255 - min(255, ord(c))) for c in name_low)
             return (tier, inv_name)
 
@@ -264,7 +282,7 @@ def find_proton_runtime(steam_root: Path | None = None) -> Path | None:
                 continue
             for rel_bin in (("files", "bin", "wine"), ("dist", "bin", "wine")):
                 wine_bin = tool_dir.joinpath(*rel_bin)
-                if wine_bin.is_file():
+                if _probe_wine_binary(wine_bin):
                     return wine_bin
 
     return None
@@ -272,7 +290,7 @@ def find_proton_runtime(steam_root: Path | None = None) -> Path | None:
 
 def read_scaler_version(release_dir: Path) -> str:
     """Read HelixSR-Scaler version from HelixSR-Scaler-package.txt, defaulting to 2.3.1."""
-    pkg_file = release_dir / "helixsr-scaler" / "HelixSR-Scaler-package.txt"
+    pkg_file = Path(release_dir) / "helixsr-scaler" / "HelixSR-Scaler-package.txt"
     if not pkg_file.is_file():
         return "2.3.1"
     try:
@@ -283,12 +301,82 @@ def read_scaler_version(release_dir: Path) -> str:
             if "=" in line:
                 key, val = line.split("=", 1)
                 if key.strip().lower() in ("version", "scaler_version") and val.strip():
-                    return val.strip().lstrip("v")
+                    return val.strip().lstrip("vV")
                 continue
-            return line.lstrip("v")
+            return line.lstrip("vV")
     except OSError:
         pass
     return "2.3.1"
+
+
+def resolve_asi_plugins_dir(exe_path: Path) -> Path:
+    """Return OptiScaler plugins dir if OptiScaler folder exists, else legacy plugins dir."""
+    exe_path = Path(exe_path)
+    opti_dir = exe_path / "OptiScaler"
+    if opti_dir.is_dir():
+        return opti_dir / "plugins"
+    return exe_path / "plugins"
+
+
+def ensure_asi_bridge_deployed(exe_path: Path, plugin_path: Path) -> bool:
+    """Deploy HelixSRDeckyBridge.asi if OptiScaler is configured in the game directory."""
+    exe_path = Path(exe_path)
+    plugin_path = Path(plugin_path)
+
+    opti_ini = exe_path / "OptiScaler.ini"
+    files_marker = exe_path / "HelixSR-Scaler.files"
+    if not opti_ini.is_file() and not files_marker.is_file():
+        return False
+
+    uid, gid, _, _ = _resolve_target_user()
+    opti_sub = exe_path / "OptiScaler"
+    if opti_sub.is_dir():
+        stale_asi = exe_path / "plugins" / "HelixSRDeckyBridge.asi"
+        try:
+            if stale_asi.is_file():
+                stale_asi.unlink()
+        except OSError:
+            pass
+
+    target_plugins_dir = resolve_asi_plugins_dir(exe_path)
+    asi_src = plugin_path / "bin" / "HelixSRDeckyBridge.asi"
+    if not asi_src.is_file():
+        return False
+
+    modified = False
+    try:
+        target_plugins_dir.mkdir(parents=True, exist_ok=True)
+        _chown_tree_if_root(target_plugins_dir, uid, gid)
+        target_asi = target_plugins_dir / "HelixSRDeckyBridge.asi"
+        
+        needs_copy = True
+        if target_asi.is_file():
+            try:
+                if target_asi.read_bytes() == asi_src.read_bytes():
+                    needs_copy = False
+            except OSError:
+                pass
+
+        if needs_copy:
+            shutil.copy2(asi_src, target_asi)
+            _chown_tree_if_root(target_asi, uid, gid)
+            modified = True
+    except OSError:
+        pass
+
+    if opti_ini.is_file():
+        try:
+            doc = IniDocument.from_file(opti_ini)
+            current_val = doc.get("Plugins", "LoadAsiPlugins")
+            if str(current_val).strip().lower() != "true":
+                doc.set("Plugins", "LoadAsiPlugins", "true")
+                doc.save(opti_ini)
+                _chown_tree_if_root(opti_ini, uid, gid)
+                modified = True
+        except OSError:
+            pass
+
+    return modified
 
 
 def _build_subprocess_env(
@@ -302,6 +390,12 @@ def _build_subprocess_env(
     _chown_tree_if_root(xdg_data_home, uid, gid)
 
     env = os.environ.copy()
+    # Pop restricted/unwanted env vars
+    for pop_key in ("PYTHONHOME", "PYTHONPATH", "LD_PRELOAD", "_MEIPASS", "APPDIR"):
+        env.pop(pop_key, None)
+    if "LD_LIBRARY_PATH_ORIG" in env:
+        env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+
     env["HOME"] = home_dir
     env["USER"] = username
     env["LOGNAME"] = username
@@ -396,11 +490,13 @@ def get_build_status(
 
     proc = subprocess.run(
         cmd,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         env=env,
         cwd=str(release_path),
-        timeout=30,
+        timeout=10,
+        start_new_session=True,
         **user_kwargs,
     )
 
@@ -454,7 +550,7 @@ async def _emit_progress(
 async def run_global_build(
     release_dir: Path,
     build_preset_k: bool = False,
-    no_fg: bool = False,
+    no_fg: bool = True,
     vulkan: bool = False,
     rebuild: bool = False,
     progress_cb: ProgressCallback | None = None,
@@ -469,6 +565,7 @@ async def run_global_build(
         raise FileNotFoundError(f"helixsr-setup.sh not found in {release_path}")
 
     resolved_runtime = _infer_runtime_dir(release_path, runtime_dir)
+    uid, gid, _, _ = _resolve_target_user()
     env, user_kwargs = _build_subprocess_env(
         resolved_runtime, steam_root=steam_root, include_proton_path=True
     )
@@ -559,17 +656,29 @@ async def run_global_build(
                 except ProcessLookupError:
                     return
             try:
-                await asyncio.wait_for(proc.wait(), timeout=3.0)
+                await asyncio.wait_for(proc.wait(), timeout=1.5)
                 return
             except asyncio.TimeoutError:
                 continue
 
     try:
         eof_reached = False
+        last_output_mono = time.monotonic()
+        idle_timeout_sec: float = 600.0
+        all_lines: list[str] = []
+
         while not eof_reached:
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 await _terminate_proc_group()
+                break
+
+            if time.monotonic() - last_output_mono > idle_timeout_sec:
+                cancelled = True
+                await _terminate_proc_group()
+                await _emit_progress(
+                    progress_cb, "error", current_pct, "HelixSR build timed out (no output)."
+                )
                 break
 
             try:
@@ -583,6 +692,7 @@ async def run_global_build(
                 eof_reached = True
                 break
 
+            last_output_mono = time.monotonic()
             text = chunk.decode("utf-8", errors="replace")
             buffer += text.replace("\r\n", "\n").replace("\r", "\n")
             while "\n" in buffer:
@@ -591,6 +701,7 @@ async def run_global_build(
                 if not clean_line:
                     continue
                 log_tail.append(clean_line)
+                all_lines.append(clean_line)
                 current_stage, current_pct = _classify_stage(
                     clean_line, current_stage, current_pct
                 )
@@ -602,12 +713,24 @@ async def run_global_build(
             clean_tail = ANSI_ESCAPE_RE.sub("", buffer).strip()
             if clean_tail:
                 log_tail.append(clean_tail)
+                all_lines.append(clean_tail)
                 current_stage, current_pct = _classify_stage(
                     clean_tail, current_stage, current_pct
                 )
                 await _emit_progress(
                     progress_cb, current_stage, current_pct, clean_tail
                 )
+
+        # Write stripped log lines to resolved_runtime / "logs" / "last_build.log"
+        try:
+            logs_dir = resolved_runtime / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            _chown_tree_if_root(logs_dir, uid, gid)
+            build_log_path = logs_dir / "last_build.log"
+            build_log_path.write_text("\n".join(all_lines) + ("\n" if all_lines else ""), encoding="utf-8")
+            _chown_tree_if_root(build_log_path, uid, gid)
+        except OSError:
+            pass
 
         if cancelled:
             await _emit_progress(
@@ -754,7 +877,7 @@ def apply_to_game(
     exe_dir: str,
     way: str,
     proxy_dll: str = "dxgi.dll",
-    fg_on: bool = True,
+    fg_on: bool = False,
     runtime_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Install (way='s'|'f') or remove (way='r') HelixSR for a game directory."""
@@ -771,14 +894,22 @@ def apply_to_game(
     if way in ("s", "f") and not exe_path.is_dir():
         raise FileNotFoundError(f"Game executable directory does not exist: {exe_path}")
 
+    # Guard at top: check if game is running or updating
+    busy, reason = is_game_running_or_updating(app_id, exe_path)
+    if busy:
+        raise RuntimeError(reason or "Game is currently running or updating. Close the game before applying or removing HelixSR.")
+
     if os.geteuid() == 0 and uid != 0 and exe_path.is_dir():
-        # Ensure target user can write into game directory when bridge drops files
         pass
 
     manifests = load_manifests(settings_path)
     key = _manifest_key(app_id, exe_path)
 
     if way == "s":
+        compat_prof = GAME_COMPAT_PROFILES.get(int(app_id), {})
+        if compat_prof.get("dx11_scaler_bridge"):
+            fg_on = False
+
         scaler_dir = release_path / "helixsr-scaler"
         scaler_ver = read_scaler_version(release_path)
         _run_bridge_command(
@@ -801,19 +932,21 @@ def apply_to_game(
             runtime_dir=resolved_runtime,
         )
 
-        asi_src = plugin_path / "bin" / "HelixSRDeckyBridge.asi"
-        if asi_src.is_file():
-            plugins_dir = exe_path / "plugins"
-            plugins_dir.mkdir(parents=True, exist_ok=True)
-            asi_dst = plugins_dir / "HelixSRDeckyBridge.asi"
-            shutil.copy2(asi_src, asi_dst)
-            _chown_tree_if_root(plugins_dir, uid, gid)
+        ensure_asi_bridge_deployed(exe_path, plugin_path)
 
         opti_path = exe_path / "OptiScaler.ini"
-        opti_doc = IniDocument.from_file(opti_path)
-        opti_doc.set("Plugins", "LoadAsiPlugins", "true")
-        opti_doc.save(opti_path)
-        _chown_tree_if_root(opti_path, uid, gid)
+        if opti_path.is_file():
+            try:
+                opti_doc = IniDocument.from_file(opti_path)
+                opti_doc.set("Plugins", "LoadAsiPlugins", "true")
+                if compat_prof.get("dx11_scaler_bridge"):
+                    opti_doc.set("Upscalers", "Dx11Upscaler", "ffx_12")
+                    opti_doc.set("FrameGen", "Enabled", "false")
+                    opti_doc.set("FrameGen", "FGInput", "nofg")
+                opti_doc.save(opti_path)
+                _chown_tree_if_root(opti_path, uid, gid)
+            except OSError:
+                pass
 
         manifests[key] = {
             "app_id": int(app_id),
@@ -872,6 +1005,7 @@ def apply_to_game(
 
     # way == "r"
     for cleanup_path in (
+        exe_path / "OptiScaler" / "plugins" / "HelixSRDeckyBridge.asi",
         exe_path / "plugins" / "HelixSRDeckyBridge.asi",
         exe_path / ".helixsr_decky_cmd.ini",
         exe_path / ".helixsr_decky_state.json",
@@ -926,13 +1060,16 @@ def update_all_patched_games(
         app_id = int(entry.get("app_id") or 0)
         exe_dir = str(entry.get("exe_dir") or "")
         proxy_dll = str(entry.get("proxy_dll") or "dxgi.dll")
-        fg_on = bool(entry.get("fg_on", True))
+        fg_on = bool(entry.get("fg_on", False))
         game_name = str(entry.get("name") or Path(exe_dir).name or app_id)
 
         try:
             saved_fsr: dict[str, str] = {}
+            saved_scaler: dict[str, str] = {}
             if way == "f" and exe_dir:
                 saved_fsr = read_fsr_dropin_settings(Path(exe_dir))
+            elif way == "s" and exe_dir:
+                saved_scaler = read_scaler_settings(Path(exe_dir))
 
             apply_to_game(
                 release_dir=release_path,
@@ -948,6 +1085,16 @@ def update_all_patched_games(
 
             if way == "f" and saved_fsr and exe_dir:
                 write_fsr_dropin_settings(Path(exe_dir), saved_fsr)
+            elif way == "s" and saved_scaler and exe_dir:
+                write_scaler_settings(Path(exe_dir), saved_scaler)
+                opti_ini = Path(exe_dir) / "OptiScaler.ini"
+                if opti_ini.is_file():
+                    try:
+                        doc = IniDocument.from_file(opti_ini)
+                        doc.set("Plugins", "LoadAsiPlugins", "true")
+                        doc.save(opti_ini)
+                    except OSError:
+                        pass
 
             updated_count += 1
             details.append(
