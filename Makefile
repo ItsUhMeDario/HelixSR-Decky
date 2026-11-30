@@ -16,6 +16,7 @@ test:
 	python3 -m unittest discover -s tests -v
 	node tests/test_launch_options.mjs
 	node tests/test_game_selection.mjs
+	node tests/test_dropdown_guard.mjs
 
 zip: all
 	rm -rf $(OUT_DIR) $(ZIP_NAME)

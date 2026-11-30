@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-29
+
+### Fixed
+- **QAM Dropdown Reopen Loop:** Added `GuardedDropdownItem` (`src/components/GuardedDropdownItem.tsx` + `src/utils/dropdownGuard.ts`) with a 400ms post-selection reopen lockout (`onMenuWillOpen` gate + capture-phase input guard) and held-`A` (`is_repeat`) suppression across all plugin dropdowns (`Upscaler Model`, `Sharpener`, `Game`, `Executable Folder`, `Proxy DLL`) without disabling controls or shifting gamepad focus.
+- **Plugin Version Metadata:** Updated plugin version metadata (`package.json`, `package-lock.json`, `pyproject.toml`) to `1.0.1` so Decky Loader displays `1.0.1`.
+
 ## [1.0.0] - 2026-11-28
 
 ### Added

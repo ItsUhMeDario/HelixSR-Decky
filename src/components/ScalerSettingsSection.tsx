@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuickAccessVisible } from "@decky/api";
 import {
   ButtonItem,
-  DropdownItem,
   PanelSection,
   PanelSectionRow,
   SliderField,
   ToggleField,
   type SingleDropdownOption,
 } from "@decky/ui";
+import { GuardedDropdownItem } from "./GuardedDropdownItem";
 import {
   applyPreset,
   getGameSettings,
@@ -665,7 +665,7 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
               </PanelSectionRow>
 
               <PanelSectionRow>
-                <DropdownItem
+                <GuardedDropdownItem
                   key={`sharpener-${dropdownSyncEpoch}`}
                   label="Sharpener"
                   rgOptions={SHARPENER_OPTIONS}
@@ -845,7 +845,7 @@ export function ScalerSettingsSection({ game, isRunning }: ScalerSettingsSection
         </PanelSectionRow>
 
         <PanelSectionRow>
-          <DropdownItem
+          <GuardedDropdownItem
             key={`model-${activeUpscalerKey ?? "any"}-${presetKAvailable ? "k" : "e"}-${dropdownSyncEpoch}`}
             label={
               activeUpscalerKey && liveState.api

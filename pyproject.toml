@@ -1,6 +1,6 @@
 [project]
 name = "helixsr-decky"
-version = "0.1.0"
+version = "1.0.1"
 description = "Decky Loader plugin to install, update, apply, and live-configure HelixSR and HelixSR-Scaler in Game Mode"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuickAccessVisible } from "@decky/api";
 import {
   ButtonItem,
-  DropdownItem,
   PanelSection,
   PanelSectionRow,
   Router,
   type SingleDropdownOption,
 } from "@decky/ui";
+import { GuardedDropdownItem } from "./GuardedDropdownItem";
 import { applyGameMethod, inspectGame, installReframework, listSteamGames, removeReframework, setSelectedGame } from "../api";
 import type { ProxyDllName, SteamGameInfo } from "../types";
 import {
@@ -563,7 +563,7 @@ export function GamePatcherSection({
   return (
     <PanelSection title="Game Patcher">
       <PanelSectionRow>
-        <DropdownItem
+        <GuardedDropdownItem
           key={gameOptions.length > 0 ? "loaded" : "loading"}
           label="Game"
           strDefaultLabel={loadingList ? "Loading games..." : "Select a game"}
@@ -820,7 +820,7 @@ export function GamePatcherSection({
 
           {activeGame.exe_candidates.length > 1 && (
             <PanelSectionRow>
-              <DropdownItem
+              <GuardedDropdownItem
                 label="Executable Folder"
                 rgOptions={exeCandidateOptions}
                 selectedOption={activeGame.exe_dir}
@@ -831,7 +831,7 @@ export function GamePatcherSection({
           )}
 
           <PanelSectionRow>
-            <DropdownItem
+            <GuardedDropdownItem
               label="Proxy DLL"
               description="Used by HelixSR Scaler"
               rgOptions={PROXY_DLL_OPTIONS}

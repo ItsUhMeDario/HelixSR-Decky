@@ -1,13 +1,13 @@
 {
   "name": "helixsr-decky",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Decky Loader plugin to install, update, apply, and live-configure HelixSR and HelixSR-Scaler in Game Mode",
   "type": "module",
   "scripts": {
     "build": "rollup -c",
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
-    "test:js": "node tests/test_launch_options.mjs && node tests/test_game_selection.mjs",
+    "test:js": "node tests/test_launch_options.mjs && node tests/test_game_selection.mjs && node tests/test_dropdown_guard.mjs",
     "test:py": "python3 -m unittest discover -s tests -v",
     "test": "npm run typecheck && npm run test:js && npm run test:py",
     "verify:zip": "python3 scripts/verify_zip.py HelixSR-Decky.zip"
